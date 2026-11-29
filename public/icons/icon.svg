@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="120" fill="#0F766E"/>
+  <rect x="28" y="28" width="456" height="456" rx="96" fill="url(#bg)" fill-opacity="0.35"/>
+  <path
+    d="M156 176C156 151.699 175.699 132 200 132H312C336.301 132 356 151.699 356 176V268C356 292.301 336.301 312 312 312H246L184 366C178.177 371.095 169 366.96 169 359.22V312H200C175.699 312 156 292.301 156 268V176Z"
+    fill="#F8F7F4"
+  />
+  <path
+    d="M256 172L269.5 208.5L306 222L269.5 235.5L256 272L242.5 235.5L206 222L242.5 208.5L256 172Z"
+    fill="#0F766E"
+  />
+  <defs>
+    <linearGradient id="bg" x1="40" y1="40" x2="472" y2="472" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#042F2E" stop-opacity="0.6"/>
+    </linearGradient>
+  </defs>
+</svg>
