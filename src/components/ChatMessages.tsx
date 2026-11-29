@@ -4,6 +4,7 @@ import {
   Brain,
   Check,
   Copy,
+  History,
   KeyRound,
   RefreshCw,
   Search,
@@ -77,6 +78,7 @@ function ActivityChips({
       {activities.map((act) => {
         const isSkill = act.type === 'skill_loaded'
         const isSearch = act.type === 'memory_searched'
+        const isHistory = act.type === 'history_searched'
         return (
           <button
             key={act.id}
@@ -91,6 +93,8 @@ function ActivityChips({
           >
             {isSkill ? (
               <Sparkles className="h-3 w-3 shrink-0" />
+            ) : isHistory ? (
+              <History className="h-3 w-3 shrink-0" />
             ) : isSearch ? (
               <Search className="h-3 w-3 shrink-0" />
             ) : (

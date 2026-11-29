@@ -136,6 +136,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   demoMode: true,
   autoMemory: true,
   compactMemory: true,
+  backgroundExtract: true,
+  crossChatMemory: true,
   enableSkills: true,
 }
 

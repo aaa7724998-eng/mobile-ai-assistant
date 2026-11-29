@@ -440,10 +440,84 @@ export function AgentHubModal({
                 >
                   <div>
                     <div className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      背景自動萃取記憶（不漏記重要目標與事件）
+                    </div>
+                    <div className="mt-0.5 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                      每輪回覆後在背景靜默整理剛聊到的專案、想法與聊天室摘要
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.backgroundExtract}
+                    onClick={() =>
+                      onUpdateSettings({
+                        ...settings,
+                        backgroundExtract: !settings.backgroundExtract,
+                      })
+                    }
+                    className="relative h-6 w-11 shrink-0 rounded-full transition-colors"
+                    style={{
+                      backgroundColor: settings.backgroundExtract
+                        ? 'var(--accent)'
+                        : 'var(--border-strong)',
+                    }}
+                  >
+                    <span
+                      className={`absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-white transition-transform ${
+                        settings.backgroundExtract ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div
+                  className="flex items-center justify-between gap-3 p-3.5"
+                  style={{ borderColor: 'var(--border-hairline)' }}
+                >
+                  <div>
+                    <div className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      跨聊天室回憶與歷史回溯（Episodic Memory）
+                    </div>
+                    <div className="mt-0.5 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                      帶入最近幾次聊天主題摘要，並允許 AI 呼叫 <code>search_chat_history</code> 回溯舊對話
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.crossChatMemory}
+                    onClick={() =>
+                      onUpdateSettings({
+                        ...settings,
+                        crossChatMemory: !settings.crossChatMemory,
+                      })
+                    }
+                    className="relative h-6 w-11 shrink-0 rounded-full transition-colors"
+                    style={{
+                      backgroundColor: settings.crossChatMemory
+                        ? 'var(--accent)'
+                        : 'var(--border-strong)',
+                    }}
+                  >
+                    <span
+                      className={`absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-white transition-transform ${
+                        settings.crossChatMemory ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div
+                  className="flex items-center justify-between gap-3 p-3.5"
+                  style={{ borderColor: 'var(--border-hairline)' }}
+                >
+                  <div>
+                    <div className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
                       高密度電報碼傳輸（極致省 Token）
                     </div>
                     <div className="mt-0.5 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                      介面顯示中文，送給 API 時僅送超精簡 ASCII 電報碼（如 <code>S:concise</code>）
+                      介面顯示中文，送給 API 時僅送明確精簡鍵值碼（如 <code>user_name=cris</code>）
                     </div>
                   </div>
                   <button

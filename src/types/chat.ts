@@ -29,7 +29,12 @@ export interface AgentSkill {
 
 export interface AgentActivity {
   id: string
-  type: 'skill_loaded' | 'memory_saved' | 'memory_deleted' | 'memory_searched'
+  type:
+    | 'skill_loaded'
+    | 'memory_saved'
+    | 'memory_deleted'
+    | 'memory_searched'
+    | 'history_searched'
   label: string
   detail?: string
 }
@@ -69,6 +74,8 @@ export interface AppSettings {
   demoMode: boolean
   autoMemory: boolean
   compactMemory: boolean
+  backgroundExtract: boolean
+  crossChatMemory: boolean
   enableSkills: boolean
 }
 
@@ -87,6 +94,7 @@ export interface ChatMessage {
 export interface Conversation {
   id: string
   title: string
+  summary?: string
   messages: ChatMessage[]
   createdAt: number
   updatedAt: number

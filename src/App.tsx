@@ -9,6 +9,7 @@ import { SidebarDrawer } from './components/SidebarDrawer'
 import { DEFAULT_SETTINGS, getActiveModelId } from './config/providers'
 import { BUILTIN_SKILLS } from './config/skills'
 import { streamChatResponse } from './services/aiClient'
+import { runBackgroundMemoryExtractor } from './services/memoryExtractor'
 import {
   clearAllLocalData,
   exportConversationsJson,
@@ -71,6 +72,7 @@ export default function App() {
 
   const abortRef = useRef<AbortController | null>(null)
   const memoriesRef = useRef<MemoryItem[]>(memories)
+  const conversationsRef = useRef<Conversation[]>(conversations)
 
   // Persist local data
   useEffect(() => {
@@ -78,6 +80,7 @@ export default function App() {
   }, [settings])
 
   useEffect(() => {
+    conversationsRef.current = conversations
     saveConversations(conversations)
   }, [conversations])
 
@@ -303,6 +306,11 @@ export default function App() {
         )
       }
 
+      const pastConversations = conversationsRef.current.filter((c) => c.id !== convId)
+      const currentSummary = conversationsRef.current.find((c) => c.id === convId)?.summary
+      const lastUserMessage =
+        [...historyForApi].reverse().find((m) => m.role === 'user')?.content ?? ''
+
       try {
         const result = await streamChatResponse({
           settings,
@@ -311,9 +319,11 @@ export default function App() {
           agent: {
             memories: memoriesRef.current,
             skills,
+            pastConversations,
             pinnedSkillId: activePinnedSkillId,
             autoMemory: settings.autoMemory,
             compactMemory: settings.compactMemory,
+            crossChatMemory: settings.crossChatMemory,
             enableSkills: settings.enableSkills,
             onSaveMemory: (payload) => addOrDedupeMemory({ ...payload, source: 'agent' }),
             onDeleteMemory: deleteMemoryById,
@@ -355,6 +365,51 @@ export default function App() {
             }
           })
         )
+
+        // Fire-and-forget silent background memory & episodic summary extractor
+        if (
+          !controller.signal.aborted &&
+          accumulated.trim().length > 0 &&
+          settings.autoMemory &&
+          settings.backgroundExtract
+        ) {
+          void runBackgroundMemoryExtractor({
+            settings,
+            userMessage: lastUserMessage,
+            assistantMessage: accumulated,
+            existingMemories: memoriesRef.current,
+            previousSummary: currentSummary,
+          }).then((extracted) => {
+            if (extracted.conversationSummary) {
+              setConversations((prev) =>
+                prev.map((c) =>
+                  c.id === convId ? { ...c, summary: extracted.conversationSummary } : c
+                )
+              )
+            }
+
+            if (extracted.newMemories.length > 0) {
+              for (const payload of extracted.newMemories) {
+                const alreadyExists = memoriesRef.current.some(
+                  (m) =>
+                    m.content.trim().toLowerCase() === payload.content.trim().toLowerCase() ||
+                    (payload.compact &&
+                      m.compact?.trim().toLowerCase() === payload.compact.trim().toLowerCase())
+                )
+                if (alreadyExists) continue
+
+                const saved = addOrDedupeMemory({ ...payload, source: 'agent' })
+                const tierLabel = saved.tier === 'core' ? '核心' : '封存'
+                pushActivity({
+                  id: createId('act'),
+                  type: 'memory_saved',
+                  label: `背景自動記住（${tierLabel}）：${saved.content}`,
+                  detail: saved.compact,
+                })
+              }
+            }
+          })
+        }
       } catch (err) {
         if (err instanceof Error && err.name === 'AbortError') {
           return
