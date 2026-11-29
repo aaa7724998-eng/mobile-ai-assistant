@@ -30,6 +30,7 @@ import type {
   Conversation,
   MemoryCategory,
   MemoryItem,
+  MemoryTier,
   ProviderId,
   ThemeMode,
 } from './types/chat'
@@ -130,15 +131,23 @@ export default function App() {
   }, [])
 
   const addOrDedupeMemory = useCallback(
-    (content: string, category: MemoryCategory, source: 'user' | 'agent'): MemoryItem => {
-      const clean = content.trim()
+    (payload: {
+      content: string
+      compact?: string
+      category: MemoryCategory
+      tier: MemoryTier
+      source: 'user' | 'agent'
+    }): MemoryItem => {
+      const clean = payload.content.trim()
       const existing = memoriesRef.current.find(
         (m) => m.content.trim().toLowerCase() === clean.toLowerCase()
       )
       if (existing) {
         const updated: MemoryItem = {
           ...existing,
-          category,
+          compact: payload.compact?.trim() || existing.compact,
+          category: payload.category,
+          tier: payload.tier,
           updatedAt: Date.now(),
         }
         setMemories((prev) => prev.map((m) => (m.id === existing.id ? updated : m)))
@@ -149,8 +158,10 @@ export default function App() {
       const created: MemoryItem = {
         id: createId('mem'),
         content: clean,
-        category,
-        source,
+        compact: payload.compact?.trim() || undefined,
+        category: payload.category,
+        tier: payload.tier,
+        source: payload.source,
         createdAt: now,
         updatedAt: now,
       }
@@ -160,9 +171,36 @@ export default function App() {
     []
   )
 
-  const updateMemory = useCallback((id: string, content: string, category: MemoryCategory) => {
+  const updateMemory = useCallback(
+    (
+      id: string,
+      updates: { content: string; compact?: string; category: MemoryCategory; tier: MemoryTier }
+    ) => {
+      setMemories((prev) =>
+        prev.map((m) =>
+          m.id === id
+            ? {
+                ...m,
+                content: updates.content,
+                compact: updates.compact,
+                category: updates.category,
+                tier: updates.tier,
+                updatedAt: Date.now(),
+              }
+            : m
+        )
+      )
+    },
+    []
+  )
+
+  const toggleMemoryTier = useCallback((id: string) => {
     setMemories((prev) =>
-      prev.map((m) => (m.id === id ? { ...m, content, category, updatedAt: Date.now() } : m))
+      prev.map((m) =>
+        m.id === id
+          ? { ...m, tier: m.tier === 'core' ? 'archival' : 'core', updatedAt: Date.now() }
+          : m
+      )
     )
   }, [])
 
@@ -275,8 +313,9 @@ export default function App() {
             skills,
             pinnedSkillId: activePinnedSkillId,
             autoMemory: settings.autoMemory,
+            compactMemory: settings.compactMemory,
             enableSkills: settings.enableSkills,
-            onSaveMemory: (content, category) => addOrDedupeMemory(content, category, 'agent'),
+            onSaveMemory: (payload) => addOrDedupeMemory({ ...payload, source: 'agent' }),
             onDeleteMemory: deleteMemoryById,
             onActivity: pushActivity,
           },
@@ -636,7 +675,9 @@ export default function App() {
           onUpdateSettings={setSettings}
           onAddMemory={addOrDedupeMemory}
           onUpdateMemory={updateMemory}
+          onToggleMemoryTier={toggleMemoryTier}
           onDeleteMemory={deleteMemoryById}
+          onReplaceMemories={setMemories}
           onExportMemoriesMd={handleExportMemoriesMd}
           onUpsertSkill={upsertSkill}
           onToggleSkill={toggleSkill}

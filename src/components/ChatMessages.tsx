@@ -6,6 +6,7 @@ import {
   Copy,
   KeyRound,
   RefreshCw,
+  Search,
   Sparkles,
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -75,6 +76,7 @@ function ActivityChips({
     <div className="mb-2 flex flex-wrap gap-1.5">
       {activities.map((act) => {
         const isSkill = act.type === 'skill_loaded'
+        const isSearch = act.type === 'memory_searched'
         return (
           <button
             key={act.id}
@@ -89,6 +91,8 @@ function ActivityChips({
           >
             {isSkill ? (
               <Sparkles className="h-3 w-3 shrink-0" />
+            ) : isSearch ? (
+              <Search className="h-3 w-3 shrink-0" />
             ) : (
               <Brain className="h-3 w-3 shrink-0" />
             )}

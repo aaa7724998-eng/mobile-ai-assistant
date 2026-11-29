@@ -4,10 +4,14 @@ export type ThemeMode = 'light' | 'dark' | 'system'
 
 export type MemoryCategory = 'preference' | 'profile' | 'project' | 'note'
 
+export type MemoryTier = 'core' | 'archival'
+
 export interface MemoryItem {
   id: string
   content: string
+  compact?: string
   category: MemoryCategory
+  tier: MemoryTier
   source: 'agent' | 'user'
   createdAt: number
   updatedAt: number
@@ -25,7 +29,7 @@ export interface AgentSkill {
 
 export interface AgentActivity {
   id: string
-  type: 'skill_loaded' | 'memory_saved' | 'memory_deleted'
+  type: 'skill_loaded' | 'memory_saved' | 'memory_deleted' | 'memory_searched'
   label: string
   detail?: string
 }
@@ -64,6 +68,7 @@ export interface AppSettings {
   theme: ThemeMode
   demoMode: boolean
   autoMemory: boolean
+  compactMemory: boolean
   enableSkills: boolean
 }
 

@@ -135,6 +135,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'system',
   demoMode: true,
   autoMemory: true,
+  compactMemory: true,
   enableSkills: true,
 }
 

@@ -1,24 +1,37 @@
 import {
+  Archive,
   BookOpen,
   Brain,
   Check,
   Download,
   FileUp,
+  Loader2,
+  Minimize2,
   Pencil,
+  Pin,
   Plus,
   RotateCcw,
   Sparkles,
   Trash2,
   X,
 } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import {
   BUILTIN_SKILLS,
   formatSkillAsMarkdown,
   MEMORY_CATEGORY_LABELS,
   parseSkillMarkdown,
 } from '../config/skills'
-import type { AgentSkill, AppSettings, MemoryCategory, MemoryItem } from '../types/chat'
+import { buildFallbackCompact } from '../services/agentHarness'
+import { consolidateMemories } from '../services/memoryCompactor'
+import type {
+  AgentSkill,
+  AppSettings,
+  MemoryCategory,
+  MemoryItem,
+  MemoryTier,
+} from '../types/chat'
+import { estimateMemoryTokenStats } from '../utils/tokens'
 
 export type AgentHubTab = 'memory' | 'skills'
 
@@ -29,9 +42,20 @@ interface AgentHubModalProps {
   skills: AgentSkill[]
   onClose: () => void
   onUpdateSettings: (next: AppSettings) => void
-  onAddMemory: (content: string, category: MemoryCategory, source: 'user' | 'agent') => void
-  onUpdateMemory: (id: string, content: string, category: MemoryCategory) => void
+  onAddMemory: (payload: {
+    content: string
+    compact?: string
+    category: MemoryCategory
+    tier: MemoryTier
+    source: 'user' | 'agent'
+  }) => void
+  onUpdateMemory: (
+    id: string,
+    updates: { content: string; compact?: string; category: MemoryCategory; tier: MemoryTier }
+  ) => void
+  onToggleMemoryTier: (id: string) => void
   onDeleteMemory: (id: string) => void
+  onReplaceMemories: (next: MemoryItem[]) => void
   onExportMemoriesMd: () => void
   onUpsertSkill: (skill: AgentSkill) => void
   onToggleSkill: (id: string) => void
@@ -60,7 +84,9 @@ export function AgentHubModal({
   onUpdateSettings,
   onAddMemory,
   onUpdateMemory,
+  onToggleMemoryTier,
   onDeleteMemory,
+  onReplaceMemories,
   onExportMemoriesMd,
   onUpsertSkill,
   onToggleSkill,
@@ -73,9 +99,17 @@ export function AgentHubModal({
   // Memory state
   const [newMemContent, setNewMemContent] = useState('')
   const [newMemCategory, setNewMemCategory] = useState<MemoryCategory>('preference')
+  const [newMemTier, setNewMemTier] = useState<MemoryTier>('core')
   const [editingMemId, setEditingMemId] = useState<string | null>(null)
   const [editingMemText, setEditingMemText] = useState('')
+  const [editingMemCompact, setEditingMemCompact] = useState('')
   const [editingMemCat, setEditingMemCat] = useState<MemoryCategory>('preference')
+  const [editingMemTier, setEditingMemTier] = useState<MemoryTier>('core')
+  const [consolidating, setConsolidating] = useState(false)
+  const [consolidationNotice, setConsolidationNotice] = useState<{
+    ok: boolean
+    text: string
+  } | null>(null)
 
   // Skill editor state
   const [skillEditorOpen, setSkillEditorOpen] = useState(false)
@@ -86,24 +120,71 @@ export function AgentHubModal({
   const [importError, setImportError] = useState<string | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
+  const tokenStats = useMemo(
+    () => estimateMemoryTokenStats(memories, settings.compactMemory),
+    [memories, settings.compactMemory]
+  )
+
   const handleAddMemorySubmit = (e: React.FormEvent) => {
     e.preventDefault()
     const clean = newMemContent.trim()
     if (!clean) return
-    onAddMemory(clean, newMemCategory, 'user')
+    onAddMemory({
+      content: clean,
+      compact: buildFallbackCompact(clean, newMemCategory),
+      category: newMemCategory,
+      tier: newMemTier,
+      source: 'user',
+    })
     setNewMemContent('')
+    setConsolidationNotice(null)
   }
 
   const startEditMemory = (item: MemoryItem) => {
     setEditingMemId(item.id)
     setEditingMemText(item.content)
+    setEditingMemCompact(item.compact || '')
     setEditingMemCat(item.category)
+    setEditingMemTier(item.tier)
   }
 
   const saveEditMemory = () => {
     if (!editingMemId || !editingMemText.trim()) return
-    onUpdateMemory(editingMemId, editingMemText.trim(), editingMemCat)
+    onUpdateMemory(editingMemId, {
+      content: editingMemText.trim(),
+      compact:
+        editingMemCompact.trim() || buildFallbackCompact(editingMemText.trim(), editingMemCat),
+      category: editingMemCat,
+      tier: editingMemTier,
+    })
     setEditingMemId(null)
+  }
+
+  const handleConsolidate = async () => {
+    if (consolidating || memories.length === 0) return
+    setConsolidating(true)
+    setConsolidationNotice(null)
+    try {
+      const res = await consolidateMemories(settings, memories)
+      onReplaceMemories(res.memories)
+      if (!settings.compactMemory) {
+        onUpdateSettings({ ...settings, compactMemory: true })
+      }
+      const savedDelta = Math.max(0, res.beforeInjectedTokens - res.afterInjectedTokens)
+      setConsolidationNotice({
+        ok: true,
+        text: `整併完成：${res.beforeCount} 條 → ${res.afterCount} 條，每次對話常駐消耗 ${res.afterInjectedTokens} tokens${
+          savedDelta > 0 ? `（減少 ${savedDelta} tokens）` : ''
+        }${res.isDemo ? '（本機體驗壓縮）' : ''}。`,
+      })
+    } catch (err) {
+      setConsolidationNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : '整併失敗，請稍後再試。',
+      })
+    } finally {
+      setConsolidating(false)
+    }
   }
 
   const openNewSkillEditor = () => {
@@ -213,7 +294,7 @@ export function AgentHubModal({
               Agent 記憶與技能中心
             </h2>
             <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-              本機 MEMORY.md 自動記憶 · SKILL.md 漸進式載入
+              高密度電報碼記憶 · 核心/封存分級 · SKILL.md 漸進載入
             </p>
           </div>
           <button
@@ -260,7 +341,9 @@ export function AgentHubModal({
               }}
             >
               <Sparkles className="h-3.5 w-3.5" />
-              <span>技能卡 ({skills.filter((s) => s.enabled).length}/{skills.length})</span>
+              <span>
+                技能卡 ({skills.filter((s) => s.enabled).length}/{skills.length})
+              </span>
             </button>
           </div>
         </div>
@@ -269,42 +352,121 @@ export function AgentHubModal({
         <div className="thin-scrollbar flex-1 overflow-y-auto px-5 py-4">
           {tab === 'memory' && (
             <div className="space-y-4">
-              {/* Auto-Memory Toggle */}
+              {/* Token Telemetry Summary */}
               <div
-                className="flex items-center justify-between gap-3 rounded-2xl border p-3.5"
+                className="grid grid-cols-3 gap-2 rounded-2xl border p-3 text-center"
                 style={{
                   backgroundColor: 'var(--bg-page)',
                   borderColor: 'var(--border-hairline)',
                 }}
               >
                 <div>
-                  <div className="text-sm font-medium" style={{ color: 'var(--text-primary)' }}>
-                    AI 自動記憶（MEMORY.md）
+                  <div
+                    className="text-sm font-semibold"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
+                    {tokenStats.coreCount} / {tokenStats.archivalCount}
                   </div>
-                  <div className="mt-0.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
-                    對話中提到偏好、背景或說「記住…」時自動寫入本機，開新對話也記得您
+                  <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                    核心 / 封存記憶
                   </div>
                 </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={settings.autoMemory}
-                  onClick={() =>
-                    onUpdateSettings({ ...settings, autoMemory: !settings.autoMemory })
-                  }
-                  className="relative h-6 w-11 shrink-0 rounded-full transition-colors"
-                  style={{
-                    backgroundColor: settings.autoMemory
-                      ? 'var(--accent)'
-                      : 'var(--border-strong)',
-                  }}
+                <div>
+                  <div
+                    className="text-sm font-semibold"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
+                    ~{tokenStats.injectedTokens}
+                  </div>
+                  <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                    每輪消耗 token
+                  </div>
+                </div>
+                <div>
+                  <div
+                    className="text-sm font-semibold"
+                    style={{ color: 'var(--accent)' }}
+                  >
+                    {tokenStats.savedPercent > 0 ? `-${tokenStats.savedPercent}%` : '0%'}
+                  </div>
+                  <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                    預估省下 token
+                  </div>
+                </div>
+              </div>
+
+              {/* Memory Toggles */}
+              <div
+                className="divide-y rounded-2xl border"
+                style={{
+                  backgroundColor: 'var(--bg-page)',
+                  borderColor: 'var(--border-hairline)',
+                }}
+              >
+                <div className="flex items-center justify-between gap-3 p-3.5">
+                  <div>
+                    <div className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      AI 自動記憶（save_memory / search_memory）
+                    </div>
+                    <div className="mt-0.5 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                      自動學習長期偏好，並於需要時主動檢索封存記憶
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.autoMemory}
+                    onClick={() =>
+                      onUpdateSettings({ ...settings, autoMemory: !settings.autoMemory })
+                    }
+                    className="relative h-6 w-11 shrink-0 rounded-full transition-colors"
+                    style={{
+                      backgroundColor: settings.autoMemory
+                        ? 'var(--accent)'
+                        : 'var(--border-strong)',
+                    }}
+                  >
+                    <span
+                      className={`absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-white transition-transform ${
+                        settings.autoMemory ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div
+                  className="flex items-center justify-between gap-3 p-3.5"
+                  style={{ borderColor: 'var(--border-hairline)' }}
                 >
-                  <span
-                    className={`absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-white transition-transform ${
-                      settings.autoMemory ? 'translate-x-5' : 'translate-x-0'
-                    }`}
-                  />
-                </button>
+                  <div>
+                    <div className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      高密度電報碼傳輸（極致省 Token）
+                    </div>
+                    <div className="mt-0.5 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                      介面顯示中文，送給 API 時僅送超精簡 ASCII 電報碼（如 <code>S:concise</code>）
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.compactMemory}
+                    onClick={() =>
+                      onUpdateSettings({ ...settings, compactMemory: !settings.compactMemory })
+                    }
+                    className="relative h-6 w-11 shrink-0 rounded-full transition-colors"
+                    style={{
+                      backgroundColor: settings.compactMemory
+                        ? 'var(--accent)'
+                        : 'var(--border-strong)',
+                    }}
+                  >
+                    <span
+                      className={`absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-white transition-transform ${
+                        settings.compactMemory ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
               </div>
 
               {/* Manual Add Memory Form */}
@@ -316,32 +478,68 @@ export function AgentHubModal({
                   borderColor: 'var(--border-hairline)',
                 }}
               >
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {CATEGORIES.map((cat) => {
-                    const selected = newMemCategory === cat
-                    return (
-                      <button
-                        key={cat}
-                        type="button"
-                        onClick={() => setNewMemCategory(cat)}
-                        className="rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors"
-                        style={{
-                          backgroundColor: selected ? 'var(--accent-soft)' : 'var(--bg-surface)',
-                          color: selected ? 'var(--accent)' : 'var(--text-secondary)',
-                        }}
-                      >
-                        {MEMORY_CATEGORY_LABELS[cat]}
-                      </button>
-                    )
-                  })}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1">
+                    {CATEGORIES.map((cat) => {
+                      const selected = newMemCategory === cat
+                      return (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => setNewMemCategory(cat)}
+                          className="rounded-lg px-2 py-1 text-[11px] font-medium transition-colors"
+                          style={{
+                            backgroundColor: selected
+                              ? 'var(--accent-soft)'
+                              : 'var(--bg-surface)',
+                            color: selected ? 'var(--accent)' : 'var(--text-secondary)',
+                          }}
+                        >
+                          {MEMORY_CATEGORY_LABELS[cat]}
+                        </button>
+                      )
+                    })}
+                  </div>
+
+                  <div
+                    className="inline-flex rounded-lg p-0.5 text-[10px] font-medium"
+                    style={{ backgroundColor: 'var(--bg-surface)' }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setNewMemTier('core')}
+                      className="rounded-md px-2 py-1"
+                      style={{
+                        backgroundColor:
+                          newMemTier === 'core' ? 'var(--accent-soft)' : 'transparent',
+                        color: newMemTier === 'core' ? 'var(--accent)' : 'var(--text-muted)',
+                      }}
+                    >
+                      常駐核心
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setNewMemTier('archival')}
+                      className="rounded-md px-2 py-1"
+                      style={{
+                        backgroundColor:
+                          newMemTier === 'archival' ? 'var(--bg-subtle)' : 'transparent',
+                        color:
+                          newMemTier === 'archival' ? 'var(--text-primary)' : 'var(--text-muted)',
+                      }}
+                    >
+                      封存按需
+                    </button>
+                  </div>
                 </div>
+
                 <div className="flex gap-2">
                   <input
                     id="input-new-memory"
                     type="text"
                     value={newMemContent}
                     onChange={(e) => setNewMemContent(e.target.value)}
-                    placeholder="例如：我都用 TypeScript，偏好簡短重點回答"
+                    placeholder="輸入要記住的偏好或背景…"
                     className="min-w-0 flex-1 rounded-xl border px-3 py-2 text-xs outline-none placeholder:text-[var(--text-muted)]"
                     style={{
                       backgroundColor: 'var(--bg-surface)',
@@ -361,6 +559,59 @@ export function AgentHubModal({
                 </div>
               </form>
 
+              {/* Consolidation Action Bar */}
+              {memories.length > 0 && (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      id="btn-consolidate-memory"
+                      type="button"
+                      disabled={consolidating}
+                      onClick={handleConsolidate}
+                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+                      style={{ backgroundColor: 'var(--accent)' }}
+                    >
+                      {consolidating ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Minimize2 className="h-3.5 w-3.5" />
+                      )}
+                      <span>{consolidating ? 'AI 壓縮整併中…' : '一鍵 AI 壓縮整併記憶'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={onExportMemoriesMd}
+                      className="inline-flex items-center justify-center gap-1 rounded-xl border px-3 py-2 text-xs font-medium transition-colors hover:bg-[var(--bg-subtle)]"
+                      style={{
+                        borderColor: 'var(--border-strong)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>MEMORY.md</span>
+                    </button>
+                  </div>
+
+                  {consolidationNotice && (
+                    <div
+                      className="rounded-xl border px-3 py-2 text-xs leading-relaxed"
+                      style={{
+                        backgroundColor: consolidationNotice.ok
+                          ? 'var(--accent-soft)'
+                          : 'rgba(220, 38, 38, 0.08)',
+                        borderColor: consolidationNotice.ok
+                          ? 'var(--accent)'
+                          : 'rgba(220, 38, 38, 0.3)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      {consolidationNotice.text}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Memory List */}
               {memories.length === 0 ? (
                 <div
@@ -375,31 +626,14 @@ export function AgentHubModal({
                     尚未儲存任何個人記憶
                   </div>
                   <p className="mt-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                    可以直接在對話說「記住我喜歡條列式回覆」，或在上方手動新增。
+                    直接說「記住我喜歡精簡條列回答」，AI 會自動生成省 Token 的電報碼記憶。
                   </p>
                 </div>
               ) : (
                 <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span
-                      className="text-[11px] font-medium"
-                      style={{ color: 'var(--text-muted)' }}
-                    >
-                      已儲存 {memories.length} 條記憶（僅存於本機裝置）
-                    </span>
-                    <button
-                      type="button"
-                      onClick={onExportMemoriesMd}
-                      className="inline-flex items-center gap-1 text-[11px] font-medium hover:underline"
-                      style={{ color: 'var(--accent)' }}
-                    >
-                      <Download className="h-3 w-3" />
-                      <span>匯出 MEMORY.md</span>
-                    </button>
-                  </div>
-
                   {memories.map((item) => {
                     const isEditing = editingMemId === item.id
+                    const isCore = item.tier === 'core'
                     return (
                       <div
                         key={item.id}
@@ -411,37 +645,71 @@ export function AgentHubModal({
                       >
                         {isEditing ? (
                           <div className="space-y-2">
-                            <div className="flex flex-wrap gap-1">
-                              {CATEGORIES.map((cat) => (
-                                <button
-                                  key={cat}
-                                  type="button"
-                                  onClick={() => setEditingMemCat(cat)}
-                                  className="rounded-md px-2 py-0.5 text-[10px] font-medium"
-                                  style={{
-                                    backgroundColor:
-                                      editingMemCat === cat
-                                        ? 'var(--accent-soft)'
-                                        : 'var(--bg-surface)',
-                                    color:
-                                      editingMemCat === cat
-                                        ? 'var(--accent)'
-                                        : 'var(--text-secondary)',
-                                  }}
-                                >
-                                  {MEMORY_CATEGORY_LABELS[cat]}
-                                </button>
-                              ))}
+                            <div className="flex flex-wrap items-center justify-between gap-1.5">
+                              <div className="flex flex-wrap gap-1">
+                                {CATEGORIES.map((cat) => (
+                                  <button
+                                    key={cat}
+                                    type="button"
+                                    onClick={() => setEditingMemCat(cat)}
+                                    className="rounded-md px-2 py-0.5 text-[10px] font-medium"
+                                    style={{
+                                      backgroundColor:
+                                        editingMemCat === cat
+                                          ? 'var(--accent-soft)'
+                                          : 'var(--bg-surface)',
+                                      color:
+                                        editingMemCat === cat
+                                          ? 'var(--accent)'
+                                          : 'var(--text-secondary)',
+                                    }}
+                                  >
+                                    {MEMORY_CATEGORY_LABELS[cat]}
+                                  </button>
+                                ))}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setEditingMemTier((t) => (t === 'core' ? 'archival' : 'core'))
+                                }
+                                className="rounded-md px-2 py-0.5 text-[10px] font-medium"
+                                style={{
+                                  backgroundColor:
+                                    editingMemTier === 'core'
+                                      ? 'var(--accent-soft)'
+                                      : 'var(--bg-subtle)',
+                                  color:
+                                    editingMemTier === 'core'
+                                      ? 'var(--accent)'
+                                      : 'var(--text-secondary)',
+                                }}
+                              >
+                                {editingMemTier === 'core' ? '常駐核心' : '封存按需'}
+                              </button>
                             </div>
                             <input
                               type="text"
                               value={editingMemText}
                               onChange={(e) => setEditingMemText(e.target.value)}
+                              placeholder="中文說明"
                               className="w-full rounded-xl border px-2.5 py-1.5 text-xs outline-none"
                               style={{
                                 backgroundColor: 'var(--bg-surface)',
                                 borderColor: 'var(--border-strong)',
                                 color: 'var(--text-primary)',
+                              }}
+                            />
+                            <input
+                              type="text"
+                              value={editingMemCompact}
+                              onChange={(e) => setEditingMemCompact(e.target.value)}
+                              placeholder="API 壓縮電報碼（例如 S:concise,bullets）"
+                              className="w-full rounded-xl border px-2.5 py-1.5 font-mono text-[11px] outline-none"
+                              style={{
+                                backgroundColor: 'var(--bg-surface)',
+                                borderColor: 'var(--border-hairline)',
+                                color: 'var(--text-secondary)',
                               }}
                             />
                             <div className="flex justify-end gap-1.5">
@@ -466,13 +734,32 @@ export function AgentHubModal({
                           </div>
                         ) : (
                           <div className="flex items-start justify-between gap-2">
-                            <div className="min-w-0 flex-1 space-y-1">
+                            <div className="min-w-0 flex-1 space-y-1.5">
                               <div className="flex flex-wrap items-center gap-1.5">
-                                <span
-                                  className="rounded-md px-1.5 py-0.5 text-[10px] font-medium"
+                                <button
+                                  type="button"
+                                  onClick={() => onToggleMemoryTier(item.id)}
+                                  title="點擊切換常駐核心／封存按需"
+                                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium transition-opacity hover:opacity-80"
                                   style={{
-                                    backgroundColor: 'var(--accent-soft)',
-                                    color: 'var(--accent)',
+                                    backgroundColor: isCore
+                                      ? 'var(--accent-soft)'
+                                      : 'var(--bg-subtle)',
+                                    color: isCore ? 'var(--accent)' : 'var(--text-secondary)',
+                                  }}
+                                >
+                                  {isCore ? (
+                                    <Pin className="h-2.5 w-2.5" />
+                                  ) : (
+                                    <Archive className="h-2.5 w-2.5" />
+                                  )}
+                                  <span>{isCore ? '核心常駐' : '封存 0 token'}</span>
+                                </button>
+                                <span
+                                  className="rounded-md px-1.5 py-0.5 text-[10px]"
+                                  style={{
+                                    backgroundColor: 'var(--bg-surface)',
+                                    color: 'var(--text-secondary)',
                                   }}
                                 >
                                   {MEMORY_CATEGORY_LABELS[item.category]}
@@ -481,16 +768,30 @@ export function AgentHubModal({
                                   className="text-[10px]"
                                   style={{ color: 'var(--text-muted)' }}
                                 >
-                                  {item.source === 'agent' ? 'AI 自動記住' : '手動新增'}
+                                  {item.source === 'agent' ? 'AI 記住' : '手動'}
                                 </span>
                               </div>
+
                               <p
                                 className="m-0 text-xs leading-relaxed"
                                 style={{ color: 'var(--text-primary)' }}
                               >
                                 {item.content}
                               </p>
+
+                              {item.compact && (
+                                <div
+                                  className="inline-block max-w-full truncate rounded-md px-2 py-0.5 font-mono text-[10px]"
+                                  style={{
+                                    backgroundColor: 'var(--bg-surface)',
+                                    color: 'var(--text-muted)',
+                                  }}
+                                >
+                                  壓縮碼: {item.compact}
+                                </div>
+                              )}
                             </div>
+
                             <div className="flex shrink-0 items-center gap-0.5">
                               <button
                                 type="button"
@@ -712,9 +1013,7 @@ export function AgentHubModal({
                     />
                   </div>
 
-                  {importError && (
-                    <p className="m-0 text-xs text-red-500">{importError}</p>
-                  )}
+                  {importError && <p className="m-0 text-xs text-red-500">{importError}</p>}
 
                   {/* Skill Cards */}
                   <div className="space-y-2.5">
@@ -771,7 +1070,10 @@ export function AgentHubModal({
                           </button>
                         </div>
 
-                        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t pt-2.5" style={{ borderColor: 'var(--border-hairline)' }}>
+                        <div
+                          className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t pt-2.5"
+                          style={{ borderColor: 'var(--border-hairline)' }}
+                        >
                           <button
                             type="button"
                             onClick={() => {

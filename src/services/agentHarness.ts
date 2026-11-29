@@ -4,10 +4,11 @@ import type {
   AgentSkill,
   MemoryCategory,
   MemoryItem,
+  MemoryTier,
 } from '../types/chat'
 
 export interface AgentToolSpec {
-  name: 'load_skill' | 'save_memory' | 'delete_memory'
+  name: 'load_skill' | 'save_memory' | 'delete_memory' | 'search_memory'
   description: string
   parameters: {
     type: 'object'
@@ -23,19 +24,77 @@ export interface AgentToolSpec {
   }
 }
 
+export interface SaveMemoryPayload {
+  content: string
+  compact?: string
+  category: MemoryCategory
+  tier: MemoryTier
+}
+
 export interface AgentContext {
   memories: MemoryItem[]
   skills: AgentSkill[]
   pinnedSkillId?: string | null
   autoMemory: boolean
+  compactMemory: boolean
   enableSkills: boolean
-  onSaveMemory: (content: string, category: MemoryCategory) => MemoryItem
+  onSaveMemory: (payload: SaveMemoryPayload) => MemoryItem
   onDeleteMemory: (memoryId: string) => boolean
   onActivity: (activity: AgentActivity) => void
 }
 
 function createActivityId(): string {
   return `act-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+}
+
+const CATEGORY_PREFIX: Record<MemoryCategory, string> = {
+  preference: 'S',
+  profile: 'U',
+  project: 'P',
+  note: 'N',
+}
+
+/**
+ * Lightweight local fallback compactor when a model omits the `compact` field
+ * or when running in Demo mode.
+ */
+export function buildFallbackCompact(content: string, category: MemoryCategory): string {
+  const prefix = CATEGORY_PREFIX[category] ?? 'N'
+  const rules: Array<[RegExp, string]> = [
+    [/繁體中文|繁中/, 'zh-TW'],
+    [/英文|英語/, 'en'],
+    [/條列|列點|清單/, 'bullets'],
+    [/簡短|精簡|簡潔|不要太長/, 'concise'],
+    [/先給結論|先講重點|結論優先/, 'tldr-first'],
+    [/不要客套|少廢話|直接/, 'direct'],
+    [/台灣|台北/, 'TW'],
+    [/工程師|開發者|程式/, 'dev'],
+    [/前端/, 'frontend'],
+    [/後端/, 'backend'],
+    [/白話|比喻/, 'plain-analogy'],
+  ]
+
+  const tags: string[] = []
+  for (const [pattern, tag] of rules) {
+    if (pattern.test(content) && !tags.includes(tag)) {
+      tags.push(tag)
+    }
+  }
+
+  // Extract ASCII words / tech terms like React, TypeScript, AI, Agent
+  const asciiTerms = content.match(/[A-Za-z0-9][A-Za-z0-9.+-]{1,18}/g) ?? []
+  for (const term of asciiTerms) {
+    if (!tags.some((t) => t.toLowerCase() === term.toLowerCase())) {
+      tags.push(term)
+    }
+  }
+
+  if (tags.length > 0) {
+    return `${prefix}:${tags.slice(0, 6).join(',')}`
+  }
+
+  const shortText = content.replace(/\s+/g, '').slice(0, 22)
+  return `${prefix}:${shortText}`
 }
 
 export function buildAgentSystemPrompt(basePrompt: string, ctx?: AgentContext): string {
@@ -45,18 +104,43 @@ export function buildAgentSystemPrompt(basePrompt: string, ctx?: AgentContext): 
 
   if (!ctx) return sections.join('\n\n')
 
-  // 1. Long-term Memory Section (MEMORY.md)
-  if (ctx.memories.length > 0) {
-    const lines = ctx.memories.map((m) => {
-      const cat = MEMORY_CATEGORY_LABELS[m.category] ?? m.category
-      return `- [${m.id}] (${cat}) ${m.content}`
-    })
-    sections.push(
-      `## 使用者長期記憶 (MEMORY.md)\n以下是已記住的使用者背景與偏好，請自然融入回應（不必刻意複述）：\n${lines.join('\n')}`
-    )
+  // 1. Core Long-term Memory (ONLY core tier is injected -> archival tier costs 0 tokens at rest)
+  const coreMemories = ctx.memories.filter((m) => m.tier === 'core')
+  const archivalMemories = ctx.memories.filter((m) => m.tier === 'archival')
+
+  if (coreMemories.length > 0 || archivalMemories.length > 0) {
+    if (ctx.compactMemory) {
+      const memLines: string[] = ['## MEMORY']
+      if (coreMemories.length > 0) {
+        const dense = coreMemories
+          .map((m) => `[${m.id}] ${m.compact?.trim() || m.content}`)
+          .join(' | ')
+        memLines.push(dense)
+      }
+      if (archivalMemories.length > 0) {
+        memLines.push(
+          `Archival(${archivalMemories.length}): call search_memory(query) when past notes/projects/details are relevant.`
+        )
+      }
+      sections.push(memLines.join('\n'))
+    } else {
+      const memLines: string[] = ['## 使用者長期記憶 (MEMORY.md)']
+      if (coreMemories.length > 0) {
+        for (const m of coreMemories) {
+          const cat = MEMORY_CATEGORY_LABELS[m.category] ?? m.category
+          memLines.push(`- [${m.id}] (${cat}) ${m.content}`)
+        }
+      }
+      if (archivalMemories.length > 0) {
+        memLines.push(
+          `（另有 ${archivalMemories.length} 條封存記憶未載入，若對話涉及過去細節請呼叫 \`search_memory\` 檢索）`
+        )
+      }
+      sections.push(memLines.join('\n'))
+    }
   }
 
-  // 2. Pinned Skill (explicitly selected via "/" or Skill button -> full instructions loaded immediately)
+  // 2. Pinned Skill (explicitly selected via "/" or Skill button -> loaded immediately)
   const pinnedSkill = ctx.pinnedSkillId
     ? ctx.skills.find((s) => s.id === ctx.pinnedSkillId)
     : undefined
@@ -66,7 +150,7 @@ export function buildAgentSystemPrompt(basePrompt: string, ctx?: AgentContext): 
     )
   }
 
-  // 3. Progressive Disclosure Skill Index (metadata only -> ~40 tokens per skill)
+  // 3. Progressive Disclosure Skill Index (metadata only)
   const availableSkills = ctx.enableSkills
     ? ctx.skills.filter((s) => s.enabled && s.id !== pinnedSkill?.id)
     : []
@@ -76,14 +160,16 @@ export function buildAgentSystemPrompt(basePrompt: string, ctx?: AgentContext): 
       (s) => `- \`${s.id}\` (${s.name}): ${s.description}`
     )
     sections.push(
-      `## 可用技能索引 (Progressive Disclosure)\n目前僅提供技能名稱與適用情境。若使用者任務明顯符合某項技能，請先呼叫 \`load_skill\` 載入完整指令再回答；若一般閒聊則無需載入：\n${indexLines.join('\n')}`
+      `## 可用技能索引 (Progressive Disclosure)\n僅於任務明顯符合時呼叫 \`load_skill\` 載入完整指南：\n${indexLines.join('\n')}`
     )
   }
 
-  // 4. Auto-Memory Guidance
+  // 4. Auto-Memory Guidance (compact telegraphic format)
   if (ctx.autoMemory) {
     sections.push(
-      `## 記憶管理規則\n當使用者主動要求「記住…」，或在對話中透露具有長期價值的個人偏好、職業背景或進行中的專案資訊時，請呼叫 \`save_memory\` 儲存為精簡的一句話（避免重複記住已存在的項目）。若使用者要求忘記某項資訊，請依記憶 ID 呼叫 \`delete_memory\`。`
+      ctx.compactMemory
+        ? `## 記憶規則\n當使用者要求「記住…」或透露長期偏好/背景/專案時呼叫 \`save_memory\`：\`content\` 寫簡潔繁中給人看；\`compact\` 必寫極省 token 的英文 ASCII 電報碼（如 \`S:concise,bullets,tldr-first\`，禁用 Emoji）。語言/風格/身分設 \`tier:"core"\`（常駐）；細節/特定事件設 \`tier:"archival"\`（封存按需檢索）。要遺忘時呼叫 \`delete_memory\`。`
+        : `## 記憶規則\n當使用者要求「記住…」或透露長期偏好/背景/專案時呼叫 \`save_memory\`，一般長期偏好設 \`tier:"core"\`，細節備忘設 \`tier:"archival"\`。若使用者要求忘記請呼叫 \`delete_memory\`。`
     )
   }
 
@@ -117,25 +203,55 @@ export function getAgentToolSpecs(ctx?: AgentContext): AgentToolSpec[] {
     })
   }
 
+  const hasArchival = ctx.memories.some((m) => m.tier === 'archival')
+  if (hasArchival) {
+    tools.push({
+      name: 'search_memory',
+      description:
+        '依關鍵字檢索使用者的封存長期記憶（Archival Memory）。當對話提到過去的專案、細節、計畫或需要查詢未常駐記憶時呼叫。',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: {
+            type: 'string',
+            description: '搜尋關鍵字（可包含中英文詞彙，以空白分隔）',
+          },
+        },
+        required: ['query'],
+      },
+    })
+  }
+
   if (ctx.autoMemory) {
     tools.push({
       name: 'save_memory',
       description:
-        '將使用者的長期偏好、個人背景、進行中專案或明確要求記住的事項寫入本機長期記憶（MEMORY.md）。',
+        '儲存使用者的長期記憶（MEMORY.md），同時提供繁中說明與高密度 ASCII 英文電報碼以節省 token。',
       parameters: {
         type: 'object',
         properties: {
           content: {
             type: 'string',
-            description: '精簡明確的一句話記憶內容（例如：偏好繁體中文且條列式回覆）',
+            description: '給使用者閱讀的精簡繁體中文記憶一句話',
+          },
+          compact: {
+            type: 'string',
+            description:
+              '給 AI 閱讀的超精簡 ASCII 英文 KV 電報碼（<=45字元，禁用 Emoji），例如 S:concise,bullets,tldr-first 或 P:PocketAI(PWA,TS)',
           },
           category: {
             type: 'string',
             description: '記憶分類',
             enum: ['preference', 'profile', 'project', 'note'],
           },
+          tier: {
+            type: 'string',
+            description:
+              'core=每次對話常駐（僅限語言/風格/核心身分）；archival=封存按需檢索（專案細節/旅遊/備忘，平常 0 token）',
+            enum: ['core', 'archival'],
+          },
         },
-        required: ['content', 'category'],
+        required: ['content', 'compact', 'category', 'tier'],
       },
     })
 
@@ -148,7 +264,7 @@ export function getAgentToolSpecs(ctx?: AgentContext): AgentToolSpec[] {
           properties: {
             memory_id: {
               type: 'string',
-              description: 'MEMORY.md 中方括號內的記憶 ID',
+              description: '記憶方括號內的 ID（例如 mem-xxxx）',
             },
           },
           required: ['memory_id'],
@@ -158,6 +274,41 @@ export function getAgentToolSpecs(ctx?: AgentContext): AgentToolSpec[] {
   }
 
   return tools
+}
+
+function searchMemoriesLocally(memories: MemoryItem[], query: string): MemoryItem[] {
+  const clean = query.trim().toLowerCase()
+  if (!clean) return memories.slice(0, 5)
+
+  const terms = clean.split(/[\s,，、;；]+/).filter(Boolean)
+
+  const scored = memories
+    .map((m) => {
+      const haystack = `${m.content} ${m.compact || ''} ${m.category} ${
+        MEMORY_CATEGORY_LABELS[m.category] || ''
+      }`.toLowerCase()
+      let score = 0
+      if (haystack.includes(clean)) score += 5
+      for (const term of terms) {
+        if (haystack.includes(term)) {
+          score += 2
+        } else if (term.length >= 2) {
+          // Bigram overlap for CJK keywords
+          for (let i = 0; i < term.length - 1; i++) {
+            if (haystack.includes(term.slice(i, i + 2))) score += 1
+          }
+        }
+      }
+      return { item: m, score }
+    })
+    .filter((entry) => entry.score > 0)
+    .sort((a, b) => b.score - a.score)
+
+  if (scored.length > 0) {
+    return scored.slice(0, 5).map((s) => s.item)
+  }
+  // If no exact token hit, return latest archival memories so the model can still inspect them
+  return memories.filter((m) => m.tier === 'archival').slice(0, 5)
 }
 
 export function executeAgentTool(
@@ -185,6 +336,27 @@ export function executeAgentTool(
     }
   }
 
+  if (toolName === 'search_memory') {
+    const query = typeof args.query === 'string' ? args.query.trim() : ''
+    const matches = searchMemoriesLocally(ctx.memories, query)
+    ctx.onActivity({
+      id: createActivityId(),
+      type: 'memory_searched',
+      label: `檢索封存記憶：「${query || '全部'}」（找到 ${matches.length} 筆）`,
+    })
+    return {
+      ok: true,
+      count: matches.length,
+      results: matches.map((m) => ({
+        id: m.id,
+        tier: m.tier,
+        category: m.category,
+        compact: m.compact,
+        content: m.content,
+      })),
+    }
+  }
+
   if (toolName === 'save_memory') {
     const content = typeof args.content === 'string' ? args.content.trim() : ''
     const rawCat = typeof args.category === 'string' ? args.category : 'note'
@@ -193,22 +365,36 @@ export function executeAgentTool(
       ? (rawCat as MemoryCategory)
       : 'note'
 
+    const rawTier = typeof args.tier === 'string' ? args.tier : ''
+    const coreCount = ctx.memories.filter((m) => m.tier === 'core').length
+    const tier: MemoryTier =
+      rawTier === 'core' || rawTier === 'archival'
+        ? rawTier
+        : coreCount < 6 && (category === 'preference' || category === 'profile')
+          ? 'core'
+          : 'archival'
+
     if (!content) {
       return { ok: false, error: '記憶內容不可為空' }
     }
 
-    const saved = ctx.onSaveMemory(content, category)
+    const rawCompact = typeof args.compact === 'string' ? args.compact.trim() : ''
+    const compact = rawCompact || buildFallbackCompact(content, category)
+
+    const saved = ctx.onSaveMemory({ content, compact, category, tier })
+    const tierLabel = saved.tier === 'core' ? '核心' : '封存'
     ctx.onActivity({
       id: createActivityId(),
       type: 'memory_saved',
-      label: `已記住：${saved.content}`,
-      detail: MEMORY_CATEGORY_LABELS[saved.category],
+      label: `已記住（${tierLabel}）：${saved.content}`,
+      detail: saved.compact,
     })
     return {
       ok: true,
       id: saved.id,
+      tier: saved.tier,
+      compact: saved.compact,
       saved_content: saved.content,
-      category: saved.category,
     }
   }
 

@@ -510,13 +510,28 @@ function buildDemoReply(
   if (agent?.autoMemory && /^(請)?記住|幫我記住|以後請/i.test(trimmed)) {
     const cleaned = trimmed.replace(/^(請)?(幫我)?記住[：:\s]*/i, '').trim()
     if (cleaned) {
-      executeAgentTool('save_memory', { content: cleaned, category: 'preference' }, agent)
-      return `沒問題！我已經透過 **Agent 記憶工具** 將這項偏好寫入您的本機 \`MEMORY.md\`：
+      const result = executeAgentTool(
+        'save_memory',
+        { content: cleaned, category: 'preference', tier: 'core' },
+        agent
+      )
+      const compactCode = typeof result.compact === 'string' ? result.compact : ''
+      return `沒問題！我已經將這項偏好寫入您的本機高密度記憶：
 
-- **已記住**：${cleaned}
+- **人類可讀**：${cleaned}
+- **API 壓縮電報碼**：\`${compactCode}\`（僅送壓縮碼給模型，省下 60%+ token）
 
-之後即使開啟全新對話，我也會自動套用這項偏好。您可以點擊下方的 **記憶標籤** 或側邊欄的「記憶與技能」隨時檢視與修改。`
+之後開全新對話也會自動套用。點下方 **記憶標籤** 可切換「核心常駐／封存按需」或執行「一鍵 AI 壓縮整併」。`
     }
+  }
+
+  // Simulate archival memory lookup in Demo mode
+  if (
+    agent &&
+    agent.memories.some((m) => m.tier === 'archival') &&
+    /之前|記得|專案|備忘|紀錄|筆記|封存/i.test(trimmed)
+  ) {
+    executeAgentTool('search_memory', { query: trimmed.slice(0, 24) }, agent)
   }
 
   // Simulate Progressive Disclosure Skill loading in Demo mode

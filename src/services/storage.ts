@@ -81,7 +81,16 @@ export function loadMemories(): MemoryItem[] {
     if (!raw) return []
     const parsed = JSON.parse(raw)
     if (!Array.isArray(parsed)) return []
-    return parsed as MemoryItem[]
+    return (parsed as Array<Partial<MemoryItem>>).map((item, idx) => ({
+      id: item.id || `mem-legacy-${idx}`,
+      content: item.content || '',
+      compact: item.compact,
+      category: item.category || 'note',
+      tier: item.tier === 'archival' ? 'archival' : 'core',
+      source: item.source === 'agent' ? 'agent' : 'user',
+      createdAt: item.createdAt || Date.now(),
+      updatedAt: item.updatedAt || Date.now(),
+    }))
   } catch {
     return []
   }
@@ -142,16 +151,30 @@ export function exportConversationsJson(
 }
 
 export function exportMemoriesMarkdown(memories: MemoryItem[]): string {
+  const core = memories.filter((m) => m.tier === 'core')
+  const archival = memories.filter((m) => m.tier === 'archival')
   const lines = ['# MEMORY.md — PocketAI 個人記憶', '']
+
+  const formatLine = (item: MemoryItem) => {
+    const cat = MEMORY_CATEGORY_LABELS[item.category] ?? item.category
+    const src = item.source === 'agent' ? 'AI 自動記住' : '手動新增'
+    const compactPart = item.compact ? ` · \`${item.compact}\`` : ''
+    return `- **[${cat}]** ${item.content}${compactPart} _(${src})_`
+  }
+
   if (memories.length === 0) {
     lines.push('（尚未建立記憶項目）')
   } else {
-    for (const item of memories) {
-      const cat = MEMORY_CATEGORY_LABELS[item.category] ?? item.category
-      const src = item.source === 'agent' ? 'AI 自動記住' : '手動新增'
-      lines.push(`- **[${cat}]** ${item.content} _(${src})_`)
+    if (core.length > 0) {
+      lines.push('## 核心常駐記憶 (Core)', '')
+      for (const item of core) lines.push(formatLine(item))
+      lines.push('')
+    }
+    if (archival.length > 0) {
+      lines.push('## 封存按需記憶 (Archival)', '')
+      for (const item of archival) lines.push(formatLine(item))
+      lines.push('')
     }
   }
-  lines.push('')
   return lines.join('\n')
 }
