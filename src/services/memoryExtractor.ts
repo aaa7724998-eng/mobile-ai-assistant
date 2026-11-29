@@ -147,6 +147,7 @@ ${assistantMessage.slice(0, 600)}`
       settings: tempSettings,
       messages: [msg],
       signal: controller.signal,
+      isBackground: true,
       onChunk: (delta) => {
         rawOutput += delta
       },

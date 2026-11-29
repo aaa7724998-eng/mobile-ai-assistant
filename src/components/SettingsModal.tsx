@@ -1,5 +1,7 @@
 import {
+  Activity,
   CheckCircle2,
+  Clock,
   Download,
   ExternalLink,
   Eye,
@@ -14,30 +16,41 @@ import {
 import { useState } from 'react'
 import { DEFAULT_SYSTEM_PROMPT, PROVIDER_LIST, PROVIDERS } from '../config/providers'
 import { testProviderConnection } from '../services/aiClient'
-import type { AppSettings, ProviderId } from '../types/chat'
+import {
+  formatCompactNumber,
+  getModelReferenceRpd,
+  getTimeUntilPacificReset,
+} from '../services/usageTracker'
+import type { AppSettings, DailyUsageStore, ProviderId } from '../types/chat'
+
+export type SettingsTab = 'providers' | 'usage' | 'preferences' | 'data'
 
 interface SettingsModalProps {
   initialProvider?: ProviderId
+  initialTab?: SettingsTab
   settings: AppSettings
+  dailyUsage: DailyUsageStore
   conversationCount: number
   onClose: () => void
   onUpdateSettings: (next: AppSettings) => void
+  onResetDailyUsage: () => void
   onExportChats: () => void
   onClearAllData: () => void
 }
 
-type SettingsTab = 'providers' | 'preferences' | 'data'
-
 export function SettingsModal({
   initialProvider,
+  initialTab = 'providers',
   settings,
+  dailyUsage,
   conversationCount,
   onClose,
   onUpdateSettings,
+  onResetDailyUsage,
   onExportChats,
   onClearAllData,
 }: SettingsModalProps) {
-  const [activeTab, setActiveTab] = useState<SettingsTab>('providers')
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab)
   const [selectedProvider, setSelectedProvider] = useState<ProviderId>(
     initialProvider ?? settings.activeProvider
   )
@@ -48,6 +61,12 @@ export function SettingsModal({
 
   const meta = PROVIDERS[selectedProvider]
   const providerCfg = settings.providers[selectedProvider]
+
+  const usageEntries = Object.values(dailyUsage.models).sort((a, b) => b.lastUsedAt - a.lastUsedAt)
+  const totalRequestsToday = usageEntries.reduce((sum, u) => sum + u.requests, 0)
+  const totalBgRequestsToday = usageEntries.reduce((sum, u) => sum + u.backgroundRequests, 0)
+  const totalTokensToday = usageEntries.reduce((sum, u) => sum + u.totalTokens, 0)
+  const resetCountdown = getTimeUntilPacificReset()
 
   const updateProviderField = (field: keyof typeof providerCfg, value: string) => {
     setTestResult(null)
@@ -105,7 +124,7 @@ export function SettingsModal({
               className="text-base font-semibold tracking-tight"
               style={{ color: 'var(--text-primary)' }}
             >
-              設定與 API 管理
+              設定與用量管理
             </h2>
             <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
               BYOK 本機安全架構 · 金鑰不會傳送至第三方伺服器
@@ -125,20 +144,22 @@ export function SettingsModal({
         {/* Section Tabs */}
         <div className="px-5 pt-3">
           <div
-            className="grid grid-cols-3 gap-1 rounded-xl p-1"
+            className="grid grid-cols-4 gap-1 rounded-xl p-1"
             style={{ backgroundColor: 'var(--bg-page)' }}
           >
             {(
               [
-                { id: 'providers', label: 'AI 模型金鑰' },
-                { id: 'preferences', label: '對話偏好' },
-                { id: 'data', label: '資料管理' },
+                { id: 'providers', label: '金鑰' },
+                { id: 'usage', label: '用量' },
+                { id: 'preferences', label: '偏好' },
+                { id: 'data', label: '資料' },
               ] as const
             ).map((tab) => {
               const active = activeTab === tab.id
               return (
                 <button
                   key={tab.id}
+                  id={`tab-settings-${tab.id}`}
                   type="button"
                   onClick={() => setActiveTab(tab.id)}
                   className="rounded-lg py-2 text-xs font-medium transition-all"
@@ -299,7 +320,7 @@ export function SettingsModal({
                   type="text"
                   value={providerCfg.customModel}
                   onChange={(e) => updateProviderField('customModel', e.target.value)}
-                  placeholder="例如 deepseek-chat 或新版模型名稱"
+                  placeholder="例如 llama-3.3-70b-versatile 或新版模型名稱"
                   className="w-full rounded-xl border px-3 py-2 font-mono text-xs outline-none placeholder:text-[var(--text-muted)]"
                   style={{
                     backgroundColor: 'var(--bg-page)',
@@ -418,6 +439,193 @@ export function SettingsModal({
                   ，請求會由手機直接發送至所選 AI 服務商。
                 </span>
               </div>
+            </div>
+          )}
+
+          {activeTab === 'usage' && (
+            <div className="space-y-4">
+              {/* Summary Strip */}
+              <div
+                className="grid grid-cols-2 gap-2 rounded-2xl border p-3.5"
+                style={{
+                  backgroundColor: 'var(--bg-page)',
+                  borderColor: 'var(--border-hairline)',
+                }}
+              >
+                <div>
+                  <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    今日已發送請求
+                  </div>
+                  <div
+                    className="mt-0.5 text-lg font-semibold"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
+                    {totalRequestsToday}{' '}
+                    <span className="text-xs font-normal" style={{ color: 'var(--text-secondary)' }}>
+                      次
+                    </span>
+                  </div>
+                  {totalBgRequestsToday > 0 && (
+                    <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                      含背景記憶萃取 {totalBgRequestsToday} 次
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    今日累計實際 Token
+                  </div>
+                  <div
+                    className="mt-0.5 text-lg font-semibold"
+                    style={{ color: 'var(--accent)' }}
+                  >
+                    {formatCompactNumber(totalTokensToday)}
+                  </div>
+                  <div
+                    className="inline-flex items-center gap-1 text-[10px]"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    <Clock className="h-3 w-3" />
+                    <span>約 {resetCountdown} 後重置</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Official AI Studio Link + Local Reset */}
+              <div className="flex flex-wrap items-center gap-2">
+                <a
+                  href="https://aistudio.google.com/rate-limit"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium text-white transition-opacity hover:opacity-90"
+                  style={{ backgroundColor: 'var(--accent)' }}
+                >
+                  <span>查看 AI Studio 官方配額頁</span>
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+
+                {totalRequestsToday > 0 && (
+                  <button
+                    type="button"
+                    onClick={onResetDailyUsage}
+                    className="inline-flex items-center gap-1 rounded-xl border px-3 py-2 text-xs font-medium transition-colors hover:bg-[var(--bg-subtle)]"
+                    style={{
+                      borderColor: 'var(--border-strong)',
+                      color: 'var(--text-secondary)',
+                    }}
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>歸零</span>
+                  </button>
+                )}
+              </div>
+
+              {/* Per-Model Usage List */}
+              {usageEntries.length === 0 ? (
+                <div
+                  className="rounded-2xl border border-dashed px-4 py-8 text-center"
+                  style={{ borderColor: 'var(--border-strong)' }}
+                >
+                  <Activity
+                    className="mx-auto mb-2 h-6 w-6 opacity-40"
+                    style={{ color: 'var(--text-muted)' }}
+                  />
+                  <div className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                    今日尚未有真實 API 呼叫紀錄
+                  </div>
+                  <p className="mt-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    送出真實對話後，這裡會自動累計每個模型的次數與 API 回傳的實際 Token 消耗。
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {usageEntries.map((entry) => {
+                    const refRpd = getModelReferenceRpd(entry.provider, entry.model)
+                    const pct = refRpd ? Math.min(100, Math.round((entry.requests / refRpd) * 100)) : 0
+                    const barColor =
+                      pct >= 95 ? '#dc2626' : pct >= 75 ? '#d97706' : 'var(--accent)'
+                    return (
+                      <div
+                        key={`${entry.provider}:${entry.model}`}
+                        className="space-y-2 rounded-2xl border p-3.5"
+                        style={{
+                          backgroundColor: 'var(--bg-page)',
+                          borderColor: 'var(--border-hairline)',
+                        }}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div
+                              className="truncate text-xs font-semibold"
+                              style={{ color: 'var(--text-primary)' }}
+                            >
+                              {entry.model}
+                            </div>
+                            <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                              {PROVIDERS[entry.provider]?.shortName ?? entry.provider}
+                              {entry.backgroundRequests > 0
+                                ? ` · 對話 ${entry.requests - entry.backgroundRequests} + 背景 ${entry.backgroundRequests}`
+                                : ''}
+                            </div>
+                          </div>
+
+                          <div className="shrink-0 text-right">
+                            <div
+                              className="font-mono text-xs font-semibold"
+                              style={{ color: 'var(--text-primary)' }}
+                            >
+                              {entry.requests}
+                              {refRpd ? ` / ${refRpd.toLocaleString()}` : ' 次'}
+                            </div>
+                            {refRpd && (
+                              <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                                參考免費額度 {pct}%
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        {refRpd && (
+                          <div
+                            className="h-1.5 w-full overflow-hidden rounded-full"
+                            style={{ backgroundColor: 'var(--bg-subtle)' }}
+                          >
+                            <div
+                              className="h-full rounded-full transition-all"
+                              style={{ width: `${Math.max(2, pct)}%`, backgroundColor: barColor }}
+                            />
+                          </div>
+                        )}
+
+                        <div
+                          className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]"
+                          style={{ color: 'var(--text-secondary)' }}
+                        >
+                          <span>輸入 {formatCompactNumber(entry.promptTokens)}</span>
+                          <span>輸出 {formatCompactNumber(entry.outputTokens)}</span>
+                          {entry.thinkingTokens > 0 && (
+                            <span>思考 {formatCompactNumber(entry.thinkingTokens)}</span>
+                          )}
+                          <span className="ml-auto font-medium" style={{ color: 'var(--text-primary)' }}>
+                            合計 {formatCompactNumber(entry.totalTokens)} tok
+                          </span>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+
+              <p
+                className="m-0 rounded-xl px-3 py-2 text-[11px] leading-relaxed"
+                style={{
+                  backgroundColor: 'var(--bg-page)',
+                  color: 'var(--text-muted)',
+                }}
+              >
+                計數週期依 Google 規則於每日太平洋午夜 00:00（{dailyUsage.pacificDate}）自動歸零。此處僅統計本裝置瀏覽器的呼叫，若同一把 API Key 也在其他裝置使用，請點上方按鈕以 AI Studio 官方頁面為準。
+              </p>
             </div>
           )}
 
@@ -586,7 +794,7 @@ export function SettingsModal({
                   清除所有本機資料
                 </div>
                 <p className="mt-1 text-xs" style={{ color: 'var(--text-secondary)' }}>
-                  將立即刪除瀏覽器內儲存的所有對話紀錄與 API Key 設定，此操作無法復原。
+                  將立即刪除瀏覽器內儲存的所有對話紀錄、記憶與 API Key 設定，此操作無法復原。
                 </p>
                 {!confirmClear ? (
                   <button

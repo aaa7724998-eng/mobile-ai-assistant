@@ -1,10 +1,12 @@
 import { Check, KeyRound, X } from 'lucide-react'
 import { getActiveModelId, PROVIDER_LIST, PROVIDERS } from '../config/providers'
-import type { AppSettings, ProviderId } from '../types/chat'
+import { makeUsageKey } from '../services/usageTracker'
+import type { AppSettings, DailyUsageStore, ProviderId } from '../types/chat'
 
 interface ModelSheetProps {
   isOpen: boolean
   settings: AppSettings
+  dailyUsage: DailyUsageStore
   onClose: () => void
   onSelectModel: (providerId: ProviderId, modelId: string) => void
   onOpenSettingsForProvider: (providerId: ProviderId) => void
@@ -13,6 +15,7 @@ interface ModelSheetProps {
 export function ModelSheet({
   isOpen,
   settings,
+  dailyUsage,
   onClose,
   onSelectModel,
   onOpenSettingsForProvider,
@@ -114,6 +117,7 @@ export function ModelSheet({
                   {provider.models.map((model) => {
                     const isSelected =
                       activeProvider === provider.id && activeModelId === model.id
+                    const modelUsage = dailyUsage.models[makeUsageKey(provider.id, model.id)]
                     return (
                       <button
                         key={model.id}
@@ -133,11 +137,25 @@ export function ModelSheet({
                         }}
                       >
                         <div className="min-w-0">
-                          <div
-                            className="text-sm font-medium"
-                            style={{ color: 'var(--text-primary)' }}
-                          >
-                            {model.label}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className="text-sm font-medium"
+                              style={{ color: 'var(--text-primary)' }}
+                            >
+                              {model.label}
+                            </span>
+                            {modelUsage && modelUsage.requests > 0 && (
+                              <span
+                                className="rounded-md px-1.5 py-0.5 font-mono text-[10px]"
+                                style={{
+                                  backgroundColor: 'var(--bg-surface)',
+                                  color: 'var(--text-secondary)',
+                                }}
+                              >
+                                今日 {modelUsage.requests}
+                                {model.freeRpd ? `/${model.freeRpd}` : '次'}
+                              </span>
+                            )}
                           </div>
                           <div
                             className="mt-0.5 text-xs"

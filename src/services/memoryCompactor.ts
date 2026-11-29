@@ -181,6 +181,7 @@ ${JSON.stringify(inputPayload, null, 2)}`
       settings: tempSettings,
       messages: [msg],
       signal: controller.signal,
+      isBackground: true,
       onChunk: (delta) => {
         rawOutput += delta
       },

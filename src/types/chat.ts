@@ -44,6 +44,34 @@ export interface ModelOption {
   label: string
   tagline: string
   contextHint?: string
+  freeRpd?: number
+  freeRpm?: number
+}
+
+export interface TokenUsage {
+  promptTokens: number
+  outputTokens: number
+  thinkingTokens: number
+  totalTokens: number
+  isEstimated?: boolean
+}
+
+export interface ModelDailyUsage {
+  provider: ProviderId
+  model: string
+  requests: number
+  backgroundRequests: number
+  promptTokens: number
+  outputTokens: number
+  thinkingTokens: number
+  totalTokens: number
+  lastUsedAt: number
+}
+
+export interface DailyUsageStore {
+  /** YYYY-MM-DD in America/Los_Angeles (matches Google AI Studio reset boundary) */
+  pacificDate: string
+  models: Record<string, ModelDailyUsage>
 }
 
 export interface ProviderMeta {

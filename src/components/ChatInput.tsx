@@ -1,8 +1,9 @@
-import { ArrowUp, Brain, Sparkles, Square, X } from 'lucide-react'
+import { Activity, ArrowUp, Brain, Sparkles, Square, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { getActiveModelLabel } from '../config/providers'
+import { getActiveModelId, getActiveModelLabel } from '../config/providers'
 import { shouldUseDemoMode } from '../services/aiClient'
-import type { AgentSkill, AppSettings } from '../types/chat'
+import { getModelReferenceRpd, makeUsageKey } from '../services/usageTracker'
+import type { AgentSkill, AppSettings, DailyUsageStore } from '../types/chat'
 
 interface ChatInputProps {
   value: string
@@ -11,11 +12,13 @@ interface ChatInputProps {
   skills: AgentSkill[]
   pinnedSkillId: string | null
   memoryCount: number
+  dailyUsage: DailyUsageStore
   onChange: (value: string) => void
   onSend: () => void
   onStop: () => void
   onPinSkill: (skillId: string | null) => void
   onOpenSettings: () => void
+  onOpenUsage: () => void
   onOpenAgentHub: (tab: 'memory' | 'skills') => void
 }
 
@@ -26,11 +29,13 @@ export function ChatInput({
   skills,
   pinnedSkillId,
   memoryCount,
+  dailyUsage,
   onChange,
   onSend,
   onStop,
   onPinSkill,
   onOpenSettings,
+  onOpenUsage,
   onOpenAgentHub,
 }: ChatInputProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -63,6 +68,9 @@ export function ChatInput({
   const canSend = value.trim().length > 0 && !isStreaming
   const isDemo = shouldUseDemoMode(settings)
   const activeModel = getActiveModelLabel(settings)
+  const activeModelId = getActiveModelId(settings)
+  const activeUsage = dailyUsage.models[makeUsageKey(settings.activeProvider, activeModelId)]
+  const activeRefRpd = getModelReferenceRpd(settings.activeProvider, activeModelId)
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Escape' && showPopover) {
@@ -291,6 +299,22 @@ export function ChatInput({
           </span>
 
           <div className="flex shrink-0 items-center gap-3">
+            {!isDemo && (
+              <button
+                id="btn-footer-usage"
+                type="button"
+                onClick={onOpenUsage}
+                className="inline-flex items-center gap-1 hover:underline"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                <Activity className="h-3 w-3" style={{ color: 'var(--accent)' }} />
+                <span>
+                  今日 {activeUsage?.requests ?? 0}
+                  {activeRefRpd ? `/${activeRefRpd}` : '次'}
+                </span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => onOpenAgentHub('memory')}

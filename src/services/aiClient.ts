@@ -1,5 +1,6 @@
 import { getActiveModelId, PROVIDERS } from '../config/providers'
-import type { AppSettings, ChatMessage, ProviderId } from '../types/chat'
+import type { AppSettings, ChatMessage, ProviderId, TokenUsage } from '../types/chat'
+import { estimateTokens } from '../utils/tokens'
 import {
   type AgentContext,
   type AgentToolSpec,
@@ -7,6 +8,7 @@ import {
   executeAgentTool,
   getAgentToolSpecs,
 } from './agentHarness'
+import { recordApiUsage } from './usageTracker'
 
 export interface StreamOptions {
   settings: AppSettings
@@ -14,6 +16,7 @@ export interface StreamOptions {
   signal: AbortSignal
   onChunk: (delta: string) => void
   agent?: AgentContext
+  isBackground?: boolean
 }
 
 const MAX_TOOL_ROUNDS = 3
@@ -118,6 +121,7 @@ async function streamGemini({
   signal,
   onChunk,
   agent,
+  isBackground,
 }: StreamOptions): Promise<void> {
   const cfg = settings.providers.gemini
   const model = getActiveModelId(settings, 'gemini')
@@ -175,10 +179,23 @@ async function streamGemini({
 
     const rawModelParts: Array<Record<string, unknown>> = []
     const functionCalls: Array<{ name: string; args: Record<string, unknown> }> = []
+    let roundText = ''
+    let reportedUsage: TokenUsage | null = null
 
     await readSseStream(response, signal, (rawData) => {
       try {
         const parsed = JSON.parse(rawData)
+        if (parsed?.usageMetadata) {
+          const u = parsed.usageMetadata
+          const promptTokens = Number(u.promptTokenCount ?? 0)
+          const outputTokens = Number(u.candidatesTokenCount ?? 0)
+          const thinkingTokens = Number(u.thoughtsTokenCount ?? 0)
+          const totalTokens = Number(
+            u.totalTokenCount ?? promptTokens + outputTokens + thinkingTokens
+          )
+          reportedUsage = { promptTokens, outputTokens, thinkingTokens, totalTokens }
+        }
+
         const parts = parsed?.candidates?.[0]?.content?.parts
         if (Array.isArray(parts)) {
           for (const part of parts) {
@@ -186,6 +203,7 @@ async function streamGemini({
             rawModelParts.push(part as Record<string, unknown>)
 
             if (typeof part.text === 'string' && part.text.length > 0 && !part.thought) {
+              roundText += part.text
               onChunk(part.text)
             }
             if (part.functionCall && typeof part.functionCall.name === 'string') {
@@ -200,6 +218,16 @@ async function streamGemini({
         // Ignore malformed partial JSON frames
       }
     })
+
+    const finalUsage: TokenUsage = reportedUsage ?? {
+      promptTokens: estimateTokens(systemText + JSON.stringify(contents)),
+      outputTokens: estimateTokens(roundText),
+      thinkingTokens: 0,
+      totalTokens:
+        estimateTokens(systemText + JSON.stringify(contents)) + estimateTokens(roundText),
+      isEstimated: true,
+    }
+    recordApiUsage({ provider: 'gemini', model, usage: finalUsage, isBackground })
 
     if (functionCalls.length === 0 || !agent || signal.aborted) {
       return
@@ -234,6 +262,7 @@ async function streamOpenAI({
   signal,
   onChunk,
   agent,
+  isBackground,
 }: StreamOptions): Promise<void> {
   const cfg = settings.providers.openai
   const model = getActiveModelId(settings, 'openai')
@@ -243,6 +272,7 @@ async function streamOpenAI({
   const systemText = buildAgentSystemPrompt(settings.systemPrompt, agent)
   const toolSpecs = getAgentToolSpecs(agent)
   const isReasoningModel = /^o[134]/i.test(model)
+  const supportsStreamUsage = /openai\.com|groq\.com|openrouter\.ai/i.test(baseUrl)
 
   const apiMessages: Array<Record<string, unknown>> = []
   if (systemText) {
@@ -260,6 +290,9 @@ async function streamOpenAI({
       model,
       messages: apiMessages,
       stream: true,
+    }
+    if (supportsStreamUsage) {
+      payload.stream_options = { include_usage: true }
     }
     if (!isReasoningModel) {
       payload.temperature = settings.temperature
@@ -294,6 +327,7 @@ async function streamOpenAI({
     }
 
     let roundText = ''
+    let reportedUsage: TokenUsage | null = null
     const toolCallMap = new Map<
       number,
       { id: string; name: string; argumentsText: string }
@@ -302,6 +336,13 @@ async function streamOpenAI({
     await readSseStream(response, signal, (rawData) => {
       try {
         const parsed = JSON.parse(rawData)
+        if (parsed?.usage) {
+          const promptTokens = Number(parsed.usage.prompt_tokens ?? 0)
+          const outputTokens = Number(parsed.usage.completion_tokens ?? 0)
+          const totalTokens = Number(parsed.usage.total_tokens ?? promptTokens + outputTokens)
+          reportedUsage = { promptTokens, outputTokens, thinkingTokens: 0, totalTokens }
+        }
+
         const delta = parsed?.choices?.[0]?.delta
         if (!delta) return
 
@@ -328,6 +369,15 @@ async function streamOpenAI({
         // Ignore malformed JSON frames
       }
     })
+
+    const finalUsage: TokenUsage = reportedUsage ?? {
+      promptTokens: estimateTokens(JSON.stringify(apiMessages)),
+      outputTokens: estimateTokens(roundText),
+      thinkingTokens: 0,
+      totalTokens: estimateTokens(JSON.stringify(apiMessages)) + estimateTokens(roundText),
+      isEstimated: true,
+    }
+    recordApiUsage({ provider: 'openai', model, usage: finalUsage, isBackground })
 
     const calls = [...toolCallMap.values()].filter((c) => c.name)
     if (calls.length === 0 || !agent || signal.aborted) {
@@ -370,6 +420,7 @@ async function streamClaude({
   signal,
   onChunk,
   agent,
+  isBackground,
 }: StreamOptions): Promise<void> {
   const cfg = settings.providers.claude
   const model = getActiveModelId(settings, 'claude')
@@ -429,13 +480,25 @@ async function streamClaude({
     }
 
     let roundText = ''
+    let inputTokens = 0
+    let outputTokens = 0
+    let sawUsage = false
     const toolUses: Array<{ id: string; name: string; inputJson: string }> = []
     let activeToolIndex = -1
 
     await readSseStream(response, signal, (rawData) => {
       try {
         const parsed = JSON.parse(rawData)
-        if (parsed?.type === 'content_block_start' && parsed?.content_block?.type === 'tool_use') {
+        if (parsed?.type === 'message_start' && parsed?.message?.usage) {
+          inputTokens = Number(parsed.message.usage.input_tokens ?? 0)
+          sawUsage = true
+        } else if (parsed?.type === 'message_delta' && parsed?.usage) {
+          outputTokens = Number(parsed.usage.output_tokens ?? outputTokens)
+          sawUsage = true
+        } else if (
+          parsed?.type === 'content_block_start' &&
+          parsed?.content_block?.type === 'tool_use'
+        ) {
           toolUses.push({
             id: parsed.content_block.id || `toolu_${round}_${toolUses.length}`,
             name: parsed.content_block.name || '',
@@ -460,6 +523,23 @@ async function streamClaude({
         // Ignore malformed frames
       }
     })
+
+    const finalUsage: TokenUsage = sawUsage
+      ? {
+          promptTokens: inputTokens,
+          outputTokens,
+          thinkingTokens: 0,
+          totalTokens: inputTokens + outputTokens,
+        }
+      : {
+          promptTokens: estimateTokens(systemText + JSON.stringify(apiMessages)),
+          outputTokens: estimateTokens(roundText),
+          thinkingTokens: 0,
+          totalTokens:
+            estimateTokens(systemText + JSON.stringify(apiMessages)) + estimateTokens(roundText),
+          isEstimated: true,
+        }
+    recordApiUsage({ provider: 'claude', model, usage: finalUsage, isBackground })
 
     if (toolUses.length === 0 || !agent || signal.aborted) {
       return

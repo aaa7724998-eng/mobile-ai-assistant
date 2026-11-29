@@ -4,7 +4,7 @@ import { ChatInput } from './components/ChatInput'
 import { ChatMessages } from './components/ChatMessages'
 import { Header } from './components/Header'
 import { ModelSheet } from './components/ModelSheet'
-import { SettingsModal } from './components/SettingsModal'
+import { SettingsModal, type SettingsTab } from './components/SettingsModal'
 import { SidebarDrawer } from './components/SidebarDrawer'
 import { DEFAULT_SETTINGS, getActiveModelId } from './config/providers'
 import { BUILTIN_SKILLS } from './config/skills'
@@ -23,12 +23,18 @@ import {
   saveSettings,
   saveSkills,
 } from './services/storage'
+import {
+  loadDailyUsage,
+  resetDailyUsage,
+  subscribeDailyUsage,
+} from './services/usageTracker'
 import type {
   AgentActivity,
   AgentSkill,
   AppSettings,
   ChatMessage,
   Conversation,
+  DailyUsageStore,
   MemoryCategory,
   MemoryItem,
   MemoryTier,
@@ -54,6 +60,7 @@ export default function App() {
   const [conversations, setConversations] = useState<Conversation[]>(() => loadConversations())
   const [memories, setMemories] = useState<MemoryItem[]>(() => loadMemories())
   const [skills, setSkills] = useState<AgentSkill[]>(() => loadSkills())
+  const [dailyUsage, setDailyUsage] = useState<DailyUsageStore>(() => loadDailyUsage())
   const [activeConvId, setActiveConvId] = useState<string | null>(() => {
     const existing = loadConversations()
     return existing[0]?.id ?? null
@@ -67,12 +74,20 @@ export default function App() {
   const [modelSheetOpen, setModelSheetOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsInitialProvider, setSettingsInitialProvider] = useState<ProviderId | undefined>()
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('providers')
   const [agentHubOpen, setAgentHubOpen] = useState(false)
   const [agentHubTab, setAgentHubTab] = useState<AgentHubTab>('memory')
 
   const abortRef = useRef<AbortController | null>(null)
   const memoriesRef = useRef<MemoryItem[]>(memories)
   const conversationsRef = useRef<Conversation[]>(conversations)
+
+  // Keep daily usage reactively synced across main & background API calls
+  useEffect(() => {
+    return subscribeDailyUsage(() => {
+      setDailyUsage(loadDailyUsage())
+    })
+  }, [])
 
   // Persist local data
   useEffect(() => {
@@ -615,12 +630,19 @@ export default function App() {
   const handleClearAllData = () => {
     stopGeneration()
     clearAllLocalData()
+    setDailyUsage(resetDailyUsage())
     setSettings(structuredClone(DEFAULT_SETTINGS))
     setConversations([])
     setMemories([])
     setSkills(structuredClone(BUILTIN_SKILLS))
     setActiveConvId(null)
     setPinnedSkillId(null)
+  }
+
+  const openSettingsModal = (tab: SettingsTab = 'providers', provider?: ProviderId) => {
+    setSettingsInitialTab(tab)
+    setSettingsInitialProvider(provider ?? settings.activeProvider)
+    setSettingsOpen(true)
   }
 
   return (
@@ -644,10 +666,7 @@ export default function App() {
         onNewChat={handleNewChat}
         onDeleteConversation={handleDeleteConversation}
         onChangeTheme={handleChangeTheme}
-        onOpenSettings={() => {
-          setSettingsInitialProvider(settings.activeProvider)
-          setSettingsOpen(true)
-        }}
+        onOpenSettings={() => openSettingsModal('providers')}
         onOpenAgentHub={openAgentHub}
       />
 
@@ -657,10 +676,7 @@ export default function App() {
           onToggleSidebar={() => setSidebarOpen((v) => !v)}
           onOpenModelSheet={() => setModelSheetOpen(true)}
           onNewChat={handleNewChat}
-          onOpenSettings={() => {
-            setSettingsInitialProvider(settings.activeProvider)
-            setSettingsOpen(true)
-          }}
+          onOpenSettings={() => openSettingsModal('providers')}
         />
 
         <ChatMessages
@@ -671,10 +687,7 @@ export default function App() {
           enabledSkillCount={enabledSkillCount}
           onPickPrompt={(prompt) => sendMessage(prompt)}
           onRegenerate={handleRegenerate}
-          onOpenSettings={() => {
-            setSettingsInitialProvider(settings.activeProvider)
-            setSettingsOpen(true)
-          }}
+          onOpenSettings={() => openSettingsModal('providers')}
           onOpenAgentHub={openAgentHub}
         />
 
@@ -685,14 +698,13 @@ export default function App() {
           skills={skills}
           pinnedSkillId={pinnedSkillId}
           memoryCount={memories.length}
+          dailyUsage={dailyUsage}
           onChange={setInput}
           onSend={() => sendMessage()}
           onStop={stopGeneration}
           onPinSkill={setPinnedSkillId}
-          onOpenSettings={() => {
-            setSettingsInitialProvider(settings.activeProvider)
-            setSettingsOpen(true)
-          }}
+          onOpenSettings={() => openSettingsModal('providers')}
+          onOpenUsage={() => openSettingsModal('usage')}
           onOpenAgentHub={openAgentHub}
         />
       </div>
@@ -700,21 +712,22 @@ export default function App() {
       <ModelSheet
         isOpen={modelSheetOpen}
         settings={settings}
+        dailyUsage={dailyUsage}
         onClose={() => setModelSheetOpen(false)}
         onSelectModel={handleSelectModel}
-        onOpenSettingsForProvider={(providerId) => {
-          setSettingsInitialProvider(providerId)
-          setSettingsOpen(true)
-        }}
+        onOpenSettingsForProvider={(providerId) => openSettingsModal('providers', providerId)}
       />
 
       {settingsOpen && (
         <SettingsModal
           initialProvider={settingsInitialProvider}
+          initialTab={settingsInitialTab}
           settings={settings}
+          dailyUsage={dailyUsage}
           conversationCount={conversations.length}
           onClose={() => setSettingsOpen(false)}
           onUpdateSettings={setSettings}
+          onResetDailyUsage={() => setDailyUsage(resetDailyUsage())}
           onExportChats={handleExportChats}
           onClearAllData={handleClearAllData}
         />
