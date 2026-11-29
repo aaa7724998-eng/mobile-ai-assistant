@@ -48,27 +48,34 @@ function createActivityId(): string {
 }
 
 const CATEGORY_PREFIX: Record<MemoryCategory, string> = {
-  preference: 'S',
-  profile: 'U',
-  project: 'P',
-  note: 'N',
+  preference: 'style',
+  profile: 'profile',
+  project: 'project',
+  note: 'note',
 }
 
 /**
  * Lightweight local fallback compactor when a model omits the `compact` field
- * or when running in Demo mode.
+ * or when running in Demo mode. Uses explicit self-explanatory English keys
+ * (e.g. name=cris, style=concise,bullets) so lightweight models never misread them.
  */
 export function buildFallbackCompact(content: string, category: MemoryCategory): string {
-  const prefix = CATEGORY_PREFIX[category] ?? 'N'
+  // Detect user name patterns first
+  const nameMatch = content.match(/(?:名字是|叫|稱呼我(?:為)?|我是)\s*([A-Za-z0-9_\u4e00-\u9fff-]{1,20})/)
+  if (category === 'profile' && nameMatch?.[1]) {
+    return `user_name=${nameMatch[1]}`
+  }
+
+  const prefix = CATEGORY_PREFIX[category] ?? 'note'
   const rules: Array<[RegExp, string]> = [
-    [/繁體中文|繁中/, 'zh-TW'],
-    [/英文|英語/, 'en'],
+    [/繁體中文|繁中/, 'lang=zh-TW'],
+    [/英文|英語/, 'lang=en'],
     [/條列|列點|清單/, 'bullets'],
     [/簡短|精簡|簡潔|不要太長/, 'concise'],
     [/先給結論|先講重點|結論優先/, 'tldr-first'],
     [/不要客套|少廢話|直接/, 'direct'],
-    [/台灣|台北/, 'TW'],
-    [/工程師|開發者|程式/, 'dev'],
+    [/台灣|台北/, 'loc=TW'],
+    [/工程師|開發者|程式/, 'role=dev'],
     [/前端/, 'frontend'],
     [/後端/, 'backend'],
     [/白話|比喻/, 'plain-analogy'],
@@ -81,10 +88,9 @@ export function buildFallbackCompact(content: string, category: MemoryCategory):
     }
   }
 
-  // Extract ASCII words / tech terms like React, TypeScript, AI, Agent
   const asciiTerms = content.match(/[A-Za-z0-9][A-Za-z0-9.+-]{1,18}/g) ?? []
   for (const term of asciiTerms) {
-    if (!tags.some((t) => t.toLowerCase() === term.toLowerCase())) {
+    if (!tags.some((t) => t.toLowerCase().includes(term.toLowerCase()))) {
       tags.push(term)
     }
   }
@@ -93,8 +99,7 @@ export function buildFallbackCompact(content: string, category: MemoryCategory):
     return `${prefix}:${tags.slice(0, 6).join(',')}`
   }
 
-  const shortText = content.replace(/\s+/g, '').slice(0, 22)
-  return `${prefix}:${shortText}`
+  return `${prefix}:${content.trim()}`
 }
 
 export function buildAgentSystemPrompt(basePrompt: string, ctx?: AgentContext): string {
@@ -110,10 +115,18 @@ export function buildAgentSystemPrompt(basePrompt: string, ctx?: AgentContext): 
 
   if (coreMemories.length > 0 || archivalMemories.length > 0) {
     if (ctx.compactMemory) {
-      const memLines: string[] = ['## MEMORY']
+      const memLines: string[] = [
+        '## USER MEMORY (Known facts about the user — trust and use these when answering)',
+      ]
       if (coreMemories.length > 0) {
         const dense = coreMemories
-          .map((m) => `[${m.id}] ${m.compact?.trim() || m.content}`)
+          .map((m) => {
+            const rawCompact = m.compact?.trim() || ''
+            // Guard against ambiguous single-letter prefixes like "N:cris"
+            const isAmbiguous = /^[A-Z]:/.test(rawCompact)
+            const text = rawCompact && !isAmbiguous ? rawCompact : m.content
+            return `[${m.id}] ${text}`
+          })
           .join(' | ')
         memLines.push(dense)
       }
@@ -124,7 +137,9 @@ export function buildAgentSystemPrompt(basePrompt: string, ctx?: AgentContext): 
       }
       sections.push(memLines.join('\n'))
     } else {
-      const memLines: string[] = ['## 使用者長期記憶 (MEMORY.md)']
+      const memLines: string[] = [
+        '## 使用者長期記憶 (MEMORY.md — 以下是關於使用者的已知資訊，請直接參考回答)',
+      ]
       if (coreMemories.length > 0) {
         for (const m of coreMemories) {
           const cat = MEMORY_CATEGORY_LABELS[m.category] ?? m.category
@@ -164,12 +179,12 @@ export function buildAgentSystemPrompt(basePrompt: string, ctx?: AgentContext): 
     )
   }
 
-  // 4. Auto-Memory Guidance (compact telegraphic format)
+  // 4. Auto-Memory Guidance (explicit readable ASCII key=value format)
   if (ctx.autoMemory) {
     sections.push(
       ctx.compactMemory
-        ? `## 記憶規則\n當使用者要求「記住…」或透露長期偏好/背景/專案時呼叫 \`save_memory\`：\`content\` 寫簡潔繁中給人看；\`compact\` 必寫極省 token 的英文 ASCII 電報碼（如 \`S:concise,bullets,tldr-first\`，禁用 Emoji）。語言/風格/身分設 \`tier:"core"\`（常駐）；細節/特定事件設 \`tier:"archival"\`（封存按需檢索）。要遺忘時呼叫 \`delete_memory\`。`
-        : `## 記憶規則\n當使用者要求「記住…」或透露長期偏好/背景/專案時呼叫 \`save_memory\`，一般長期偏好設 \`tier:"core"\`，細節備忘設 \`tier:"archival"\`。若使用者要求忘記請呼叫 \`delete_memory\`。`
+        ? `## 記憶規則\n當使用者自我介紹（如告知名字「我叫…」）、要求「記住…」或透露長期偏好/背景/專案時，主動呼叫 \`save_memory\`：\`content\` 寫簡潔繁中給人看；\`compact\` 寫精簡但「鍵名必須明確完整」的英文 key=value（例如 \`user_name=cris\`、\`style=concise,bullets\`、\`project=PocketAI(PWA)\`，禁用單字母縮寫如 N: 或 Emoji）。名字/語言/風格/身分設 \`tier:"core"\`；細節/特定事件設 \`tier:"archival"\`。要遺忘時呼叫 \`delete_memory\`。`
+        : `## 記憶規則\n當使用者自我介紹（如告知名字）、要求「記住…」或透露長期偏好/背景/專案時，主動呼叫 \`save_memory\`，一般長期偏好與名字設 \`tier:"core"\`，細節備忘設 \`tier:"archival"\`。若使用者要求忘記請呼叫 \`delete_memory\`。`
     )
   }
 
@@ -237,7 +252,7 @@ export function getAgentToolSpecs(ctx?: AgentContext): AgentToolSpec[] {
           compact: {
             type: 'string',
             description:
-              '給 AI 閱讀的超精簡 ASCII 英文 KV 電報碼（<=45字元，禁用 Emoji），例如 S:concise,bullets,tldr-first 或 P:PocketAI(PWA,TS)',
+              '給 AI 閱讀的精簡且語意明確的英文 key=value（<=48字元，禁用單字母鍵名與 Emoji），例如 user_name=cris、style=concise,bullets、project=PocketAI(PWA)',
           },
           category: {
             type: 'string',

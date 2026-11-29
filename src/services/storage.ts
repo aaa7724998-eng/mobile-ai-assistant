@@ -4,9 +4,11 @@ import type {
   AgentSkill,
   AppSettings,
   Conversation,
+  MemoryCategory,
   MemoryItem,
   ProviderId,
 } from '../types/chat'
+import { buildFallbackCompact } from './agentHarness'
 
 const SETTINGS_KEY = 'pocket_ai_settings_v1'
 const CONVERSATIONS_KEY = 'pocket_ai_conversations_v1'
@@ -81,16 +83,25 @@ export function loadMemories(): MemoryItem[] {
     if (!raw) return []
     const parsed = JSON.parse(raw)
     if (!Array.isArray(parsed)) return []
-    return (parsed as Array<Partial<MemoryItem>>).map((item, idx) => ({
-      id: item.id || `mem-legacy-${idx}`,
-      content: item.content || '',
-      compact: item.compact,
-      category: item.category || 'note',
-      tier: item.tier === 'archival' ? 'archival' : 'core',
-      source: item.source === 'agent' ? 'agent' : 'user',
-      createdAt: item.createdAt || Date.now(),
-      updatedAt: item.updatedAt || Date.now(),
-    }))
+    return (parsed as Array<Partial<MemoryItem>>).map((item, idx) => {
+      const content = item.content || ''
+      const category: MemoryCategory = item.category || 'note'
+      const rawCompact = item.compact?.trim()
+      const compact =
+        rawCompact && /^[A-Z]:/.test(rawCompact)
+          ? buildFallbackCompact(content, category)
+          : rawCompact
+      return {
+        id: item.id || `mem-legacy-${idx}`,
+        content,
+        compact,
+        category,
+        tier: item.tier === 'archival' ? 'archival' : 'core',
+        source: item.source === 'agent' ? 'agent' : 'user',
+        createdAt: item.createdAt || Date.now(),
+        updatedAt: item.updatedAt || Date.now(),
+      }
+    })
   } catch {
     return []
   }

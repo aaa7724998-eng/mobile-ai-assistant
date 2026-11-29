@@ -151,7 +151,7 @@ export async function consolidateMemories(
 1. 合併重複、重疊或同主題的記憶條目，刪除已矛盾或過時的項目。
 2. 每條輸出 4 個欄位：
    - "content"：給人類看的精簡繁體中文一句話。
-   - "compact"：給 LLM 看的極省 token ASCII 英文電報碼（<= 45 字元，使用 S:/U:/P:/N: 前綴 + 逗號分隔英文關鍵字，禁止 Emoji）。
+   - "compact"：給 LLM 看的精簡且語意明確的英文 key=value（<= 48 字元，使用完整英文鍵名如 user_name=cris、style=concise,bullets、role=dev、project=PocketAI，禁止單字母縮寫與 Emoji）。
    - "category"：只能是 "preference" | "profile" | "project" | "note"。
    - "tier"：只把最關鍵、幾乎每次對話都用得到的語言/風格/身分（最多 5 條）設為 "core"；其餘專案細節、備忘、特定事件一律設為 "archival"。
 3. 只回傳合法的 JSON 陣列，不要任何額外解釋文字。

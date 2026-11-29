@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pocket-ai-v5'
+const CACHE_NAME = 'pocket-ai-v6'
 const APP_SHELL = ['./', './index.html', './manifest.webmanifest', './icons/icon.svg']
 
 self.addEventListener('install', (event) => {
