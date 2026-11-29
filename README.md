@@ -11,6 +11,9 @@
   - **OpenAI / 相容端點**：`gpt-4o`、`gpt-4o-mini`、`o3-mini`，並支援自訂 Base URL（可串接 OpenRouter、DeepSeek、Groq、Ollama 等 OpenAI 相容 API）
   - **Anthropic Claude**：`claude-sonnet-4-20250514`、`claude-3-7-sonnet-latest`、`claude-3-5-haiku-latest`
   - 皆支援**自訂模型 ID**、**即時 SSE 串流回覆**、**隨時中斷生成**與**一鍵測試連線**
+- **2026 Agent 核心能力：長期記憶 ＋ 漸進式 Skills**
+  - **個人長期記憶（`MEMORY.md`）**：AI 可透過原生 Tool Calling 自動呼叫 `save_memory` / `delete_memory` 記住您的偏好、背景與專案資訊，並支援手動新增、編輯、刪除與匯出 `MEMORY.md`
+  - **漸進式技能卡（`SKILL.md` Progressive Disclosure）**：啟動時僅提供技能名稱與觸發描述節省 token，符合情境時 AI 自動呼叫 `load_skill` 載入完整指南；亦支援輸入 `/` 或點擊輸入框星星圖示即時套用、建立自訂技能及匯入／匯出標準 `SKILL.md`
 - **手機優先 PWA 體驗**
   - 完整支援 `100dvh` 動態視口與 iOS / Android 安全區域 (`safe-area-inset`)
   - 底部彈出式模型切換面板（Bottom Sheet）與滑動側邊欄對話紀錄

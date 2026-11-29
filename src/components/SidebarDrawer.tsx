@@ -1,4 +1,5 @@
 import {
+  Brain,
   KeyRound,
   MessageSquare,
   Monitor,
@@ -19,12 +20,15 @@ interface SidebarDrawerProps {
   activeId: string | null
   theme: ThemeMode
   configuredCount: number
+  memoryCount: number
+  enabledSkillCount: number
   onClose: () => void
   onSelectConversation: (id: string) => void
   onNewChat: () => void
   onDeleteConversation: (id: string) => void
   onChangeTheme: (theme: ThemeMode) => void
   onOpenSettings: () => void
+  onOpenAgentHub: (tab: 'memory' | 'skills') => void
 }
 
 interface ConversationGroup {
@@ -64,12 +68,15 @@ export function SidebarDrawer({
   activeId,
   theme,
   configuredCount,
+  memoryCount,
+  enabledSkillCount,
   onClose,
   onSelectConversation,
   onNewChat,
   onDeleteConversation,
   onChangeTheme,
   onOpenSettings,
+  onOpenAgentHub,
 }: SidebarDrawerProps) {
   const [query, setQuery] = useState('')
 
@@ -284,6 +291,34 @@ export function SidebarDrawer({
               )
             })}
           </div>
+
+          <button
+            id="btn-sidebar-agent-hub"
+            type="button"
+            onClick={() => {
+              onClose()
+              onOpenAgentHub('memory')
+            }}
+            className="flex w-full items-center justify-between rounded-xl border px-3 py-2.5 text-xs font-medium transition-colors hover:bg-[var(--bg-subtle)]"
+            style={{
+              borderColor: 'var(--border-hairline)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            <span className="flex items-center gap-2">
+              <Brain className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
+              <span>記憶與技能中心</span>
+            </span>
+            <span
+              className="rounded-md px-1.5 py-0.5 text-[10px]"
+              style={{
+                backgroundColor: 'var(--bg-subtle)',
+                color: 'var(--text-secondary)',
+              }}
+            >
+              {memoryCount} 記憶 · {enabledSkillCount} 技能
+            </span>
+          </button>
 
           <button
             type="button"

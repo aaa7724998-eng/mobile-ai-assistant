@@ -1,24 +1,29 @@
 import {
   AlertCircle,
   ArrowDown,
+  Brain,
   Check,
   Copy,
   KeyRound,
   RefreshCw,
+  Sparkles,
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { PROVIDERS, STARTER_PROMPTS } from '../config/providers'
 import { shouldUseDemoMode } from '../services/aiClient'
-import type { AppSettings, ChatMessage } from '../types/chat'
+import type { AgentActivity, AppSettings, ChatMessage } from '../types/chat'
 import { renderMarkdown } from '../utils/markdown'
 
 interface ChatMessagesProps {
   messages: ChatMessage[]
   isStreaming: boolean
   settings: AppSettings
+  memoryCount: number
+  enabledSkillCount: number
   onPickPrompt: (prompt: string) => void
   onRegenerate: () => void
   onOpenSettings: () => void
+  onOpenAgentHub: (tab: 'memory' | 'skills') => void
 }
 
 function AssistantMarkdown({
@@ -58,13 +63,53 @@ function AssistantMarkdown({
   )
 }
 
+function ActivityChips({
+  activities,
+  onOpenAgentHub,
+}: {
+  activities: AgentActivity[]
+  onOpenAgentHub: (tab: 'memory' | 'skills') => void
+}) {
+  if (activities.length === 0) return null
+  return (
+    <div className="mb-2 flex flex-wrap gap-1.5">
+      {activities.map((act) => {
+        const isSkill = act.type === 'skill_loaded'
+        return (
+          <button
+            key={act.id}
+            type="button"
+            onClick={() => onOpenAgentHub(isSkill ? 'skills' : 'memory')}
+            className="inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-opacity hover:opacity-85"
+            style={{
+              backgroundColor: 'var(--accent-soft)',
+              borderColor: 'color-mix(in srgb, var(--accent) 28%, transparent)',
+              color: 'var(--accent)',
+            }}
+          >
+            {isSkill ? (
+              <Sparkles className="h-3 w-3 shrink-0" />
+            ) : (
+              <Brain className="h-3 w-3 shrink-0" />
+            )}
+            <span className="truncate">{act.label}</span>
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
 export function ChatMessages({
   messages,
   isStreaming,
   settings,
+  memoryCount,
+  enabledSkillCount,
   onPickPrompt,
   onRegenerate,
   onOpenSettings,
+  onOpenAgentHub,
 }: ChatMessagesProps) {
   const scrollContainerRef = useRef<HTMLDivElement>(null)
   const bottomAnchorRef = useRef<HTMLDivElement>(null)
@@ -116,7 +161,7 @@ export function ChatMessages({
         <div className="mx-auto max-w-3xl">
           {messages.length === 0 ? (
             <div className="flex min-h-[60dvh] flex-col justify-center py-6">
-              <div className="mb-7 space-y-3">
+              <div className="mb-6 space-y-3">
                 <img
                   src="./icons/icon.svg"
                   alt="PocketAI 圖示"
@@ -132,8 +177,39 @@ export function ChatMessages({
                   className="max-w-md text-sm leading-relaxed"
                   style={{ color: 'var(--text-secondary)' }}
                 >
-                  專為手機打造的個人 AI 助手，自由切換 Gemini、OpenAI 與 Claude，對話與金鑰僅保留在您的裝置。
+                  會自動記住您偏好的行動 AI 助手，支援漸進式技能卡與本機安全儲存。
                 </p>
+
+                {/* Quick Agent Hub Access */}
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => onOpenAgentHub('memory')}
+                    className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors hover:bg-[var(--bg-subtle)]"
+                    style={{
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: 'var(--border-hairline)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    <Brain className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
+                    <span>個人記憶：{memoryCount} 條</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onOpenAgentHub('skills')}
+                    className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors hover:bg-[var(--bg-subtle)]"
+                    style={{
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: 'var(--border-hairline)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    <Sparkles className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
+                    <span>技能卡：{enabledSkillCount} 個啟用中</span>
+                  </button>
+                </div>
               </div>
 
               {!hasAnyKey && (
@@ -283,6 +359,13 @@ export function ChatMessages({
                       </div>
                     ) : (
                       <div className="pl-0 sm:pl-7">
+                        {msg.activities && msg.activities.length > 0 && (
+                          <ActivityChips
+                            activities={msg.activities}
+                            onOpenAgentHub={onOpenAgentHub}
+                          />
+                        )}
+
                         {msg.content.length === 0 && isStreamingThis ? (
                           <div
                             className="inline-flex items-center gap-2 py-1 text-sm"

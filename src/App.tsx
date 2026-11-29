@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { AgentHubModal, type AgentHubTab } from './components/AgentHubModal'
 import { ChatInput } from './components/ChatInput'
 import { ChatMessages } from './components/ChatMessages'
 import { Header } from './components/Header'
@@ -6,22 +7,39 @@ import { ModelSheet } from './components/ModelSheet'
 import { SettingsModal } from './components/SettingsModal'
 import { SidebarDrawer } from './components/SidebarDrawer'
 import { DEFAULT_SETTINGS, getActiveModelId } from './config/providers'
+import { BUILTIN_SKILLS } from './config/skills'
 import { streamChatResponse } from './services/aiClient'
 import {
   clearAllLocalData,
   exportConversationsJson,
+  exportMemoriesMarkdown,
   loadConversations,
+  loadMemories,
   loadSettings,
+  loadSkills,
   saveConversations,
+  saveMemories,
   saveSettings,
+  saveSkills,
 } from './services/storage'
-import type { AppSettings, ChatMessage, Conversation, ProviderId, ThemeMode } from './types/chat'
+import type {
+  AgentActivity,
+  AgentSkill,
+  AppSettings,
+  ChatMessage,
+  Conversation,
+  MemoryCategory,
+  MemoryItem,
+  ProviderId,
+  ThemeMode,
+} from './types/chat'
 
-function createId(): string {
-  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) {
-    return crypto.randomUUID()
-  }
-  return `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
+function createId(prefix = ''): string {
+  const core =
+    typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
+  return prefix ? `${prefix}-${core.slice(0, 8)}` : core
 }
 
 function buildConversationTitle(text: string): string {
@@ -32,11 +50,14 @@ function buildConversationTitle(text: string): string {
 export default function App() {
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings())
   const [conversations, setConversations] = useState<Conversation[]>(() => loadConversations())
+  const [memories, setMemories] = useState<MemoryItem[]>(() => loadMemories())
+  const [skills, setSkills] = useState<AgentSkill[]>(() => loadSkills())
   const [activeConvId, setActiveConvId] = useState<string | null>(() => {
     const existing = loadConversations()
     return existing[0]?.id ?? null
   })
   const [input, setInput] = useState('')
+  const [pinnedSkillId, setPinnedSkillId] = useState<string | null>(null)
   const [isStreaming, setIsStreaming] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : false
@@ -44,18 +65,29 @@ export default function App() {
   const [modelSheetOpen, setModelSheetOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsInitialProvider, setSettingsInitialProvider] = useState<ProviderId | undefined>()
+  const [agentHubOpen, setAgentHubOpen] = useState(false)
+  const [agentHubTab, setAgentHubTab] = useState<AgentHubTab>('memory')
 
   const abortRef = useRef<AbortController | null>(null)
+  const memoriesRef = useRef<MemoryItem[]>(memories)
 
-  // Persist settings
+  // Persist local data
   useEffect(() => {
     saveSettings(settings)
   }, [settings])
 
-  // Persist conversations
   useEffect(() => {
     saveConversations(conversations)
   }, [conversations])
+
+  useEffect(() => {
+    memoriesRef.current = memories
+    saveMemories(memories)
+  }, [memories])
+
+  useEffect(() => {
+    saveSkills(skills)
+  }, [skills])
 
   // Apply light/dark theme to <html> and mobile status bar
   useEffect(() => {
@@ -87,6 +119,91 @@ export default function App() {
     [settings.providers]
   )
 
+  const enabledSkillCount = useMemo(
+    () => skills.filter((s) => s.enabled).length,
+    [skills]
+  )
+
+  const openAgentHub = useCallback((tab: AgentHubTab) => {
+    setAgentHubTab(tab)
+    setAgentHubOpen(true)
+  }, [])
+
+  const addOrDedupeMemory = useCallback(
+    (content: string, category: MemoryCategory, source: 'user' | 'agent'): MemoryItem => {
+      const clean = content.trim()
+      const existing = memoriesRef.current.find(
+        (m) => m.content.trim().toLowerCase() === clean.toLowerCase()
+      )
+      if (existing) {
+        const updated: MemoryItem = {
+          ...existing,
+          category,
+          updatedAt: Date.now(),
+        }
+        setMemories((prev) => prev.map((m) => (m.id === existing.id ? updated : m)))
+        return updated
+      }
+
+      const now = Date.now()
+      const created: MemoryItem = {
+        id: createId('mem'),
+        content: clean,
+        category,
+        source,
+        createdAt: now,
+        updatedAt: now,
+      }
+      setMemories((prev) => [created, ...prev])
+      return created
+    },
+    []
+  )
+
+  const updateMemory = useCallback((id: string, content: string, category: MemoryCategory) => {
+    setMemories((prev) =>
+      prev.map((m) => (m.id === id ? { ...m, content, category, updatedAt: Date.now() } : m))
+    )
+  }, [])
+
+  const deleteMemoryById = useCallback((id: string): boolean => {
+    const exists = memoriesRef.current.some((m) => m.id === id)
+    if (!exists) return false
+    setMemories((prev) => prev.filter((m) => m.id !== id))
+    return true
+  }, [])
+
+  const upsertSkill = useCallback((skill: AgentSkill) => {
+    setSkills((prev) => {
+      const idx = prev.findIndex((s) => s.id === skill.id)
+      if (idx >= 0) {
+        const copy = [...prev]
+        copy[idx] = skill
+        return copy
+      }
+      return [skill, ...prev]
+    })
+  }, [])
+
+  const toggleSkill = useCallback((id: string) => {
+    setSkills((prev) =>
+      prev.map((s) => (s.id === id ? { ...s, enabled: !s.enabled, updatedAt: Date.now() } : s))
+    )
+  }, [])
+
+  const deleteSkill = useCallback((id: string) => {
+    setSkills((prev) => prev.filter((s) => s.id !== id))
+    setPinnedSkillId((prev) => (prev === id ? null : prev))
+  }, [])
+
+  const resetBuiltInSkills = useCallback(() => {
+    setSkills((prev) => {
+      const existingIds = new Set(prev.map((s) => s.id))
+      const missing = BUILTIN_SKILLS.filter((b) => !existingIds.has(b.id))
+      return [...prev, ...structuredClone(missing)]
+    })
+  }, [])
+
   const stopGeneration = useCallback(() => {
     abortRef.current?.abort()
     abortRef.current = null
@@ -94,19 +211,75 @@ export default function App() {
   }, [])
 
   const runAssistantStream = useCallback(
-    async (convId: string, historyForApi: ChatMessage[], assistantMsgId: string) => {
+    async (
+      convId: string,
+      historyForApi: ChatMessage[],
+      assistantMsgId: string,
+      activePinnedSkillId: string | null
+    ) => {
       abortRef.current?.abort()
       const controller = new AbortController()
       abortRef.current = controller
       setIsStreaming(true)
 
       let accumulated = ''
+      const activities: AgentActivity[] = []
+
+      if (activePinnedSkillId) {
+        const pinned = skills.find((s) => s.id === activePinnedSkillId)
+        if (pinned) {
+          activities.push({
+            id: createId('act'),
+            type: 'skill_loaded',
+            label: `使用技能：${pinned.name}`,
+            detail: pinned.id,
+          })
+          setConversations((prev) =>
+            prev.map((conv) =>
+              conv.id !== convId
+                ? conv
+                : {
+                    ...conv,
+                    messages: conv.messages.map((m) =>
+                      m.id === assistantMsgId ? { ...m, activities: [...activities] } : m
+                    ),
+                  }
+            )
+          )
+        }
+      }
+
+      const pushActivity = (activity: AgentActivity) => {
+        activities.push(activity)
+        setConversations((prev) =>
+          prev.map((conv) =>
+            conv.id !== convId
+              ? conv
+              : {
+                  ...conv,
+                  messages: conv.messages.map((m) =>
+                    m.id === assistantMsgId ? { ...m, activities: [...activities] } : m
+                  ),
+                }
+          )
+        )
+      }
 
       try {
         const result = await streamChatResponse({
           settings,
           messages: historyForApi,
           signal: controller.signal,
+          agent: {
+            memories: memoriesRef.current,
+            skills,
+            pinnedSkillId: activePinnedSkillId,
+            autoMemory: settings.autoMemory,
+            enableSkills: settings.enableSkills,
+            onSaveMemory: (content, category) => addOrDedupeMemory(content, category, 'agent'),
+            onDeleteMemory: deleteMemoryById,
+            onActivity: pushActivity,
+          },
           onChunk: (delta) => {
             accumulated += delta
             setConversations((prev) =>
@@ -136,6 +309,7 @@ export default function App() {
                       ...m,
                       content: accumulated || '（模型未回傳文字內容）',
                       isDemo: result.isDemo,
+                      activities: activities.length > 0 ? [...activities] : undefined,
                     }
                   : m
               ),
@@ -157,7 +331,9 @@ export default function App() {
                 m.id === assistantMsgId
                   ? {
                       ...m,
-                      content: accumulated ? `${accumulated}\n\n---\n⚠️ ${errorMessage}` : errorMessage,
+                      content: accumulated
+                        ? `${accumulated}\n\n---\n⚠️ ${errorMessage}`
+                        : errorMessage,
                       isError: !accumulated,
                     }
                   : m
@@ -172,7 +348,7 @@ export default function App() {
         setIsStreaming(false)
       }
     },
-    [settings]
+    [addOrDedupeMemory, deleteMemoryById, settings, skills]
   )
 
   const sendMessage = useCallback(
@@ -183,6 +359,7 @@ export default function App() {
       const now = Date.now()
       const activeProvider = settings.activeProvider
       const activeModel = getActiveModelId(settings)
+      const activePinned = pinnedSkillId
 
       const userMsg: ChatMessage = {
         id: createId(),
@@ -237,9 +414,10 @@ export default function App() {
       }
 
       if (!overrideText) setInput('')
-      void runAssistantStream(targetConvId, historyForApi, assistantMsgId)
+      setPinnedSkillId(null)
+      void runAssistantStream(targetConvId, historyForApi, assistantMsgId, activePinned)
     },
-    [activeConvId, conversations, input, isStreaming, runAssistantStream, settings]
+    [activeConvId, conversations, input, isStreaming, pinnedSkillId, runAssistantStream, settings]
   )
 
   const handleRegenerate = useCallback(() => {
@@ -247,7 +425,6 @@ export default function App() {
     const msgs = activeConversation.messages
     if (msgs.length === 0) return
 
-    // Trim trailing assistant message if present
     const baseMessages =
       msgs[msgs.length - 1].role === 'assistant' ? msgs.slice(0, -1) : msgs
     if (baseMessages.length === 0) return
@@ -278,13 +455,14 @@ export default function App() {
       )
     )
 
-    void runAssistantStream(activeConversation.id, baseMessages, assistantMsgId)
-  }, [activeConversation, isStreaming, runAssistantStream, settings])
+    void runAssistantStream(activeConversation.id, baseMessages, assistantMsgId, pinnedSkillId)
+  }, [activeConversation, isStreaming, pinnedSkillId, runAssistantStream, settings])
 
   const handleNewChat = () => {
     stopGeneration()
     setActiveConvId(null)
     setInput('')
+    setPinnedSkillId(null)
   }
 
   const handleDeleteConversation = (id: string) => {
@@ -319,12 +497,23 @@ export default function App() {
   }
 
   const handleExportChats = () => {
-    const json = exportConversationsJson(conversations)
+    const json = exportConversationsJson(conversations, memories, skills)
     const blob = new Blob([json], { type: 'application/json' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `pocket-ai-chats-${new Date().toISOString().slice(0, 10)}.json`
+    a.download = `pocket-ai-backup-${new Date().toISOString().slice(0, 10)}.json`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
+
+  const handleExportMemoriesMd = () => {
+    const md = exportMemoriesMarkdown(memories)
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = 'MEMORY.md'
     a.click()
     URL.revokeObjectURL(url)
   }
@@ -334,7 +523,10 @@ export default function App() {
     clearAllLocalData()
     setSettings(structuredClone(DEFAULT_SETTINGS))
     setConversations([])
+    setMemories([])
+    setSkills(structuredClone(BUILTIN_SKILLS))
     setActiveConvId(null)
+    setPinnedSkillId(null)
   }
 
   return (
@@ -348,6 +540,8 @@ export default function App() {
         activeId={activeConvId}
         theme={settings.theme}
         configuredCount={configuredCount}
+        memoryCount={memories.length}
+        enabledSkillCount={enabledSkillCount}
         onClose={() => setSidebarOpen(false)}
         onSelectConversation={(id) => {
           stopGeneration()
@@ -360,6 +554,7 @@ export default function App() {
           setSettingsInitialProvider(settings.activeProvider)
           setSettingsOpen(true)
         }}
+        onOpenAgentHub={openAgentHub}
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -378,25 +573,33 @@ export default function App() {
           messages={activeConversation?.messages ?? []}
           isStreaming={isStreaming}
           settings={settings}
+          memoryCount={memories.length}
+          enabledSkillCount={enabledSkillCount}
           onPickPrompt={(prompt) => sendMessage(prompt)}
           onRegenerate={handleRegenerate}
           onOpenSettings={() => {
             setSettingsInitialProvider(settings.activeProvider)
             setSettingsOpen(true)
           }}
+          onOpenAgentHub={openAgentHub}
         />
 
         <ChatInput
           value={input}
           isStreaming={isStreaming}
           settings={settings}
+          skills={skills}
+          pinnedSkillId={pinnedSkillId}
+          memoryCount={memories.length}
           onChange={setInput}
           onSend={() => sendMessage()}
           onStop={stopGeneration}
+          onPinSkill={setPinnedSkillId}
           onOpenSettings={() => {
             setSettingsInitialProvider(settings.activeProvider)
             setSettingsOpen(true)
           }}
+          onOpenAgentHub={openAgentHub}
         />
       </div>
 
@@ -420,6 +623,26 @@ export default function App() {
           onUpdateSettings={setSettings}
           onExportChats={handleExportChats}
           onClearAllData={handleClearAllData}
+        />
+      )}
+
+      {agentHubOpen && (
+        <AgentHubModal
+          initialTab={agentHubTab}
+          settings={settings}
+          memories={memories}
+          skills={skills}
+          onClose={() => setAgentHubOpen(false)}
+          onUpdateSettings={setSettings}
+          onAddMemory={addOrDedupeMemory}
+          onUpdateMemory={updateMemory}
+          onDeleteMemory={deleteMemoryById}
+          onExportMemoriesMd={handleExportMemoriesMd}
+          onUpsertSkill={upsertSkill}
+          onToggleSkill={toggleSkill}
+          onDeleteSkill={deleteSkill}
+          onResetBuiltInSkills={resetBuiltInSkills}
+          onPinSkill={setPinnedSkillId}
         />
       )}
     </div>

@@ -1,12 +1,22 @@
 import { getActiveModelId, PROVIDERS } from '../config/providers'
 import type { AppSettings, ChatMessage, ProviderId } from '../types/chat'
+import {
+  type AgentContext,
+  type AgentToolSpec,
+  buildAgentSystemPrompt,
+  executeAgentTool,
+  getAgentToolSpecs,
+} from './agentHarness'
 
 export interface StreamOptions {
   settings: AppSettings
   messages: ChatMessage[]
   signal: AbortSignal
   onChunk: (delta: string) => void
+  agent?: AgentContext
 }
+
+const MAX_TOOL_ROUNDS = 3
 
 function normalizeBaseUrl(url: string, fallback: string): string {
   const cleaned = (url || fallback).trim().replace(/\/+$/, '')
@@ -82,11 +92,32 @@ async function parseHttpError(response: Response): Promise<string> {
   return `HTTP ${status}：請求失敗（${response.statusText || '未知錯誤'}）`
 }
 
+function toGeminiSchema(tool: AgentToolSpec) {
+  const properties: Record<string, unknown> = {}
+  for (const [key, prop] of Object.entries(tool.parameters.properties)) {
+    properties[key] = {
+      type: prop.type.toUpperCase(),
+      description: prop.description,
+      ...(prop.enum ? { enum: prop.enum } : {}),
+    }
+  }
+  return {
+    name: tool.name,
+    description: tool.description,
+    parameters: {
+      type: 'OBJECT',
+      properties,
+      required: tool.parameters.required,
+    },
+  }
+}
+
 async function streamGemini({
   settings,
   messages,
   signal,
   onChunk,
+  agent,
 }: StreamOptions): Promise<void> {
   const cfg = settings.providers.gemini
   const model = getActiveModelId(settings, 'gemini')
@@ -95,53 +126,106 @@ async function streamGemini({
     model
   )}:streamGenerateContent?alt=sse&key=${encodeURIComponent(cfg.apiKey.trim())}`
 
-  const contents = messages
+  const systemText = buildAgentSystemPrompt(settings.systemPrompt, agent)
+  const toolSpecs = getAgentToolSpecs(agent)
+
+  const contents: Array<{ role: string; parts: Array<Record<string, unknown>> }> = messages
     .filter((m) => !m.isError && m.content.trim().length > 0)
     .map((m) => ({
       role: m.role === 'assistant' ? 'model' : 'user',
       parts: [{ text: m.content }],
     }))
 
-  const body: Record<string, unknown> = {
-    contents,
-    generationConfig: {
-      temperature: settings.temperature,
-    },
-  }
+  let useTools = toolSpecs.length > 0
 
-  if (settings.systemPrompt.trim()) {
-    body.systemInstruction = {
-      role: 'system',
-      parts: [{ text: settings.systemPrompt.trim() }],
+  for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
+    const body: Record<string, unknown> = {
+      contents,
+      generationConfig: {
+        temperature: settings.temperature,
+      },
     }
-  }
 
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-    signal,
-  })
+    if (systemText) {
+      body.systemInstruction = {
+        role: 'system',
+        parts: [{ text: systemText }],
+      }
+    }
 
-  if (!response.ok) {
-    throw new Error(await parseHttpError(response))
-  }
+    if (useTools && agent && round < MAX_TOOL_ROUNDS) {
+      body.tools = [{ functionDeclarations: toolSpecs.map(toGeminiSchema) }]
+    }
 
-  await readSseStream(response, signal, (rawData) => {
-    try {
-      const parsed = JSON.parse(rawData)
-      const parts = parsed?.candidates?.[0]?.content?.parts
-      if (Array.isArray(parts)) {
-        for (const part of parts) {
-          if (typeof part?.text === 'string' && part.text.length > 0) {
-            onChunk(part.text)
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal,
+    })
+
+    if (!response.ok) {
+      // Graceful fallback if a specific model (e.g. legacy or custom) rejects function calling
+      if (useTools && response.status === 400 && round === 0) {
+        useTools = false
+        continue
+      }
+      throw new Error(await parseHttpError(response))
+    }
+
+    const rawModelParts: Array<Record<string, unknown>> = []
+    const functionCalls: Array<{ name: string; args: Record<string, unknown> }> = []
+
+    await readSseStream(response, signal, (rawData) => {
+      try {
+        const parsed = JSON.parse(rawData)
+        const parts = parsed?.candidates?.[0]?.content?.parts
+        if (Array.isArray(parts)) {
+          for (const part of parts) {
+            if (!part || typeof part !== 'object') continue
+            rawModelParts.push(part as Record<string, unknown>)
+
+            if (typeof part.text === 'string' && part.text.length > 0 && !part.thought) {
+              onChunk(part.text)
+            }
+            if (part.functionCall && typeof part.functionCall.name === 'string') {
+              functionCalls.push({
+                name: part.functionCall.name,
+                args: (part.functionCall.args as Record<string, unknown>) || {},
+              })
+            }
           }
         }
+      } catch {
+        // Ignore malformed partial JSON frames
       }
-    } catch {
-      // Ignore malformed partial JSON frames
+    })
+
+    if (functionCalls.length === 0 || !agent || signal.aborted) {
+      return
     }
-  })
+
+    // Preserve exact model parts (including thoughtSignature for Gemini 3.x)
+    contents.push({
+      role: 'model',
+      parts: rawModelParts,
+    })
+
+    const toolResponseParts = functionCalls.map((fc) => {
+      const result = executeAgentTool(fc.name, fc.args, agent)
+      return {
+        functionResponse: {
+          name: fc.name,
+          response: result,
+        },
+      }
+    })
+
+    contents.push({
+      role: 'user',
+      parts: toolResponseParts,
+    })
+  }
 }
 
 async function streamOpenAI({
@@ -149,56 +233,135 @@ async function streamOpenAI({
   messages,
   signal,
   onChunk,
+  agent,
 }: StreamOptions): Promise<void> {
   const cfg = settings.providers.openai
   const model = getActiveModelId(settings, 'openai')
   const baseUrl = normalizeBaseUrl(cfg.baseUrl, PROVIDERS.openai.defaultBaseUrl)
   const endpoint = `${baseUrl}/chat/completions`
 
-  const apiMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = []
-  if (settings.systemPrompt.trim()) {
-    apiMessages.push({ role: 'system', content: settings.systemPrompt.trim() })
+  const systemText = buildAgentSystemPrompt(settings.systemPrompt, agent)
+  const toolSpecs = getAgentToolSpecs(agent)
+  const isReasoningModel = /^o[134]/i.test(model)
+
+  const apiMessages: Array<Record<string, unknown>> = []
+  if (systemText) {
+    apiMessages.push({ role: 'system', content: systemText })
   }
   for (const m of messages) {
     if (m.isError || !m.content.trim()) continue
     apiMessages.push({ role: m.role, content: m.content })
   }
 
-  const isReasoningModel = /^o[134]/i.test(model)
-  const payload: Record<string, unknown> = {
-    model,
-    messages: apiMessages,
-    stream: true,
-  }
-  if (!isReasoningModel) {
-    payload.temperature = settings.temperature
-  }
+  let useTools = toolSpecs.length > 0
 
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${cfg.apiKey.trim()}`,
-    },
-    body: JSON.stringify(payload),
-    signal,
-  })
-
-  if (!response.ok) {
-    throw new Error(await parseHttpError(response))
-  }
-
-  await readSseStream(response, signal, (rawData) => {
-    try {
-      const parsed = JSON.parse(rawData)
-      const delta = parsed?.choices?.[0]?.delta?.content
-      if (typeof delta === 'string' && delta.length > 0) {
-        onChunk(delta)
-      }
-    } catch {
-      // Ignore malformed JSON frames
+  for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
+    const payload: Record<string, unknown> = {
+      model,
+      messages: apiMessages,
+      stream: true,
     }
-  })
+    if (!isReasoningModel) {
+      payload.temperature = settings.temperature
+    }
+    if (useTools && agent && round < MAX_TOOL_ROUNDS) {
+      payload.tools = toolSpecs.map((t) => ({
+        type: 'function',
+        function: {
+          name: t.name,
+          description: t.description,
+          parameters: t.parameters,
+        },
+      }))
+    }
+
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${cfg.apiKey.trim()}`,
+      },
+      body: JSON.stringify(payload),
+      signal,
+    })
+
+    if (!response.ok) {
+      if (useTools && response.status === 400 && round === 0) {
+        useTools = false
+        continue
+      }
+      throw new Error(await parseHttpError(response))
+    }
+
+    let roundText = ''
+    const toolCallMap = new Map<
+      number,
+      { id: string; name: string; argumentsText: string }
+    >()
+
+    await readSseStream(response, signal, (rawData) => {
+      try {
+        const parsed = JSON.parse(rawData)
+        const delta = parsed?.choices?.[0]?.delta
+        if (!delta) return
+
+        if (typeof delta.content === 'string' && delta.content.length > 0) {
+          roundText += delta.content
+          onChunk(delta.content)
+        }
+
+        if (Array.isArray(delta.tool_calls)) {
+          for (const tc of delta.tool_calls) {
+            const idx = typeof tc.index === 'number' ? tc.index : 0
+            const existing = toolCallMap.get(idx) ?? {
+              id: tc.id || `call_${round}_${idx}`,
+              name: '',
+              argumentsText: '',
+            }
+            if (tc.id) existing.id = tc.id
+            if (tc.function?.name) existing.name += tc.function.name
+            if (tc.function?.arguments) existing.argumentsText += tc.function.arguments
+            toolCallMap.set(idx, existing)
+          }
+        }
+      } catch {
+        // Ignore malformed JSON frames
+      }
+    })
+
+    const calls = [...toolCallMap.values()].filter((c) => c.name)
+    if (calls.length === 0 || !agent || signal.aborted) {
+      return
+    }
+
+    apiMessages.push({
+      role: 'assistant',
+      content: roundText || null,
+      tool_calls: calls.map((c) => ({
+        id: c.id,
+        type: 'function',
+        function: {
+          name: c.name,
+          arguments: c.argumentsText || '{}',
+        },
+      })),
+    })
+
+    for (const c of calls) {
+      let parsedArgs: Record<string, unknown> = {}
+      try {
+        parsedArgs = JSON.parse(c.argumentsText || '{}') as Record<string, unknown>
+      } catch {
+        parsedArgs = {}
+      }
+      const result = executeAgentTool(c.name, parsedArgs, agent)
+      apiMessages.push({
+        role: 'tool',
+        tool_call_id: c.id,
+        content: JSON.stringify(result),
+      })
+    }
+  }
 }
 
 async function streamClaude({
@@ -206,65 +369,168 @@ async function streamClaude({
   messages,
   signal,
   onChunk,
+  agent,
 }: StreamOptions): Promise<void> {
   const cfg = settings.providers.claude
   const model = getActiveModelId(settings, 'claude')
   const baseUrl = normalizeBaseUrl(cfg.baseUrl, PROVIDERS.claude.defaultBaseUrl)
   const endpoint = `${baseUrl}/v1/messages`
 
-  const apiMessages = messages
+  const systemText = buildAgentSystemPrompt(settings.systemPrompt, agent)
+  const toolSpecs = getAgentToolSpecs(agent)
+
+  const apiMessages: Array<Record<string, unknown>> = messages
     .filter((m) => !m.isError && m.content.trim().length > 0)
     .map((m) => ({
       role: m.role,
       content: m.content,
     }))
 
-  const payload: Record<string, unknown> = {
-    model,
-    max_tokens: 4096,
-    temperature: Math.min(1, Math.max(0, settings.temperature)),
-    stream: true,
-    messages: apiMessages,
-  }
+  let useTools = toolSpecs.length > 0
 
-  if (settings.systemPrompt.trim()) {
-    payload.system = settings.systemPrompt.trim()
-  }
-
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-api-key': cfg.apiKey.trim(),
-      'anthropic-version': '2023-06-01',
-      'anthropic-dangerous-direct-browser-access': 'true',
-    },
-    body: JSON.stringify(payload),
-    signal,
-  })
-
-  if (!response.ok) {
-    throw new Error(await parseHttpError(response))
-  }
-
-  await readSseStream(response, signal, (rawData) => {
-    try {
-      const parsed = JSON.parse(rawData)
-      if (parsed?.type === 'content_block_delta' && parsed?.delta?.type === 'text_delta') {
-        const text = parsed.delta.text
-        if (typeof text === 'string' && text.length > 0) {
-          onChunk(text)
-        }
-      }
-    } catch {
-      // Ignore malformed frames
+  for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
+    const payload: Record<string, unknown> = {
+      model,
+      max_tokens: 4096,
+      temperature: Math.min(1, Math.max(0, settings.temperature)),
+      stream: true,
+      messages: apiMessages,
     }
-  })
+
+    if (systemText) {
+      payload.system = systemText
+    }
+    if (useTools && agent && round < MAX_TOOL_ROUNDS) {
+      payload.tools = toolSpecs.map((t) => ({
+        name: t.name,
+        description: t.description,
+        input_schema: t.parameters,
+      }))
+    }
+
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': cfg.apiKey.trim(),
+        'anthropic-version': '2023-06-01',
+        'anthropic-dangerous-direct-browser-access': 'true',
+      },
+      body: JSON.stringify(payload),
+      signal,
+    })
+
+    if (!response.ok) {
+      if (useTools && response.status === 400 && round === 0) {
+        useTools = false
+        continue
+      }
+      throw new Error(await parseHttpError(response))
+    }
+
+    let roundText = ''
+    const toolUses: Array<{ id: string; name: string; inputJson: string }> = []
+    let activeToolIndex = -1
+
+    await readSseStream(response, signal, (rawData) => {
+      try {
+        const parsed = JSON.parse(rawData)
+        if (parsed?.type === 'content_block_start' && parsed?.content_block?.type === 'tool_use') {
+          toolUses.push({
+            id: parsed.content_block.id || `toolu_${round}_${toolUses.length}`,
+            name: parsed.content_block.name || '',
+            inputJson: '',
+          })
+          activeToolIndex = toolUses.length - 1
+        } else if (parsed?.type === 'content_block_stop') {
+          activeToolIndex = -1
+        } else if (parsed?.type === 'content_block_delta') {
+          if (parsed?.delta?.type === 'text_delta' && typeof parsed.delta.text === 'string') {
+            roundText += parsed.delta.text
+            onChunk(parsed.delta.text)
+          } else if (
+            parsed?.delta?.type === 'input_json_delta' &&
+            activeToolIndex >= 0 &&
+            typeof parsed.delta.partial_json === 'string'
+          ) {
+            toolUses[activeToolIndex].inputJson += parsed.delta.partial_json
+          }
+        }
+      } catch {
+        // Ignore malformed frames
+      }
+    })
+
+    if (toolUses.length === 0 || !agent || signal.aborted) {
+      return
+    }
+
+    const assistantBlocks: Array<Record<string, unknown>> = []
+    if (roundText) {
+      assistantBlocks.push({ type: 'text', text: roundText })
+    }
+    const toolResults: Array<Record<string, unknown>> = []
+
+    for (const tu of toolUses) {
+      let inputObj: Record<string, unknown> = {}
+      try {
+        inputObj = JSON.parse(tu.inputJson || '{}') as Record<string, unknown>
+      } catch {
+        inputObj = {}
+      }
+      assistantBlocks.push({
+        type: 'tool_use',
+        id: tu.id,
+        name: tu.name,
+        input: inputObj,
+      })
+      const result = executeAgentTool(tu.name, inputObj, agent)
+      toolResults.push({
+        type: 'tool_result',
+        tool_use_id: tu.id,
+        content: JSON.stringify(result),
+      })
+    }
+
+    apiMessages.push({ role: 'assistant', content: assistantBlocks })
+    apiMessages.push({ role: 'user', content: toolResults })
+  }
 }
 
-function buildDemoReply(prompt: string, provider: ProviderId, model: string): string {
+function buildDemoReply(
+  prompt: string,
+  provider: ProviderId,
+  model: string,
+  agent?: AgentContext
+): string {
   const providerName = PROVIDERS[provider].name
   const trimmed = prompt.trim()
+
+  // Simulate real Agent Memory tool call in Demo mode
+  if (agent?.autoMemory && /^(請)?記住|幫我記住|以後請/i.test(trimmed)) {
+    const cleaned = trimmed.replace(/^(請)?(幫我)?記住[：:\s]*/i, '').trim()
+    if (cleaned) {
+      executeAgentTool('save_memory', { content: cleaned, category: 'preference' }, agent)
+      return `沒問題！我已經透過 **Agent 記憶工具** 將這項偏好寫入您的本機 \`MEMORY.md\`：
+
+- **已記住**：${cleaned}
+
+之後即使開啟全新對話，我也會自動套用這項偏好。您可以點擊下方的 **記憶標籤** 或側邊欄的「記憶與技能」隨時檢視與修改。`
+    }
+  }
+
+  // Simulate Progressive Disclosure Skill loading in Demo mode
+  if (agent?.enableSkills && !agent.pinnedSkillId) {
+    if (/英文|翻譯|郵件|潤飾/i.test(trimmed)) {
+      executeAgentTool('load_skill', { skill_id: 'english-polish' }, agent)
+    } else if (/會議|模板|待辦|筆記|整理/i.test(trimmed)) {
+      executeAgentTool('load_skill', { skill_id: 'note-structurer' }, agent)
+    } else if (/程式碼|typescript|code|除錯|函式/i.test(trimmed)) {
+      executeAgentTool('load_skill', { skill_id: 'code-reviewer' }, agent)
+    } else if (/旅遊|行程|京都|旅行/i.test(trimmed)) {
+      executeAgentTool('load_skill', { skill_id: 'trip-planner' }, agent)
+    }
+  }
 
   if (/程式碼|typescript|fetch|code|程式|除錯|函式/i.test(trimmed)) {
     return `目前為 **體驗模式**（模擬 ${providerName} / \`${model}\` 回應）。以下示範手機端程式碼區塊與一鍵複製效果：
@@ -291,34 +557,32 @@ export async function fetchWithRetry(
 }
 \`\`\`
 
-> 若要獲得真實的 AI 即時串流回覆，請點擊右上角 **設定** 填入您的 Gemini、OpenAI 或 Claude API Key。`
+> 若要獲得真實的 AI 即時串流回覆，請點擊右上角 **設定** 填入您的 API Key。`
   }
 
   if (/會議|模板|待辦|summary|筆記/i.test(trimmed)) {
     return `目前為 **體驗模式**（模擬 ${providerName} / \`${model}\` 回應）。這是一份適合手機檢視的會議記錄範本：
 
 ### 會議重點摘要
-- **主題**：行動版 AI 助手第一版開發進度
-- **關鍵決議**：優先支援 PWA 安裝、多模型切換與本地安全儲存 API Key
+- **主題**：行動版 AI 助手記憶與技能系統升級
+- **關鍵決議**：導入本機 \`MEMORY.md\` 自動記憶與 \`SKILL.md\` 漸進式載入
 
 | 待辦項目 | 負責人 | 預計完成 |
 | --- | --- | --- |
-| 串接 Gemini / OpenAI / Claude API | 前端 | 週三 |
-| 測試 iOS Safari 加入主畫面 | QA | 週五 |
+| 測試 AI 自動記憶與技能觸發 | 自己 | 今天 |
+| 加入手機主畫面安裝 PWA | 自己 | 今天 |
 
-> 點擊右上角 **設定** 填入自己的 API Key，即可切換為真實 AI 對話。`
+> 試著輸入「**記住我喜歡條列式簡潔回答**」就能立刻體驗 AI 自動寫入記憶！`
   }
 
   return `已收到您的訊息：「${trimmed.slice(0, 80)}${trimmed.length > 80 ? '…' : ''}」
 
 目前正使用 **體驗模式**（目標模型：**${providerName}** · \`${model}\`）。
 
-您可以直接體驗：
-1. **即時串流輸出**與隨時中斷生成
-2. **多模型快速切換**：點擊上方模型膠囊即可在 Gemini、OpenAI、Claude 間切換
-3. **加入手機主畫面 (PWA)**：在手機瀏覽器選擇「加入主畫面」，即可獲得接近原生 App 的全螢幕體驗
-
-若要啟用真實 AI 回答，請點擊右上角 **設定圖示** 填入您的 API Key（僅安全儲存於本機瀏覽器 ` + '`localStorage`' + `）。`
+您可以直接體驗 2026 Agent 新能力：
+1. **自動長期記憶**：試著說「**記住我是前端工程師，偏好簡短回答**」，AI 會自動寫入本機 \`MEMORY.md\`
+2. **漸進式 Skills**：點擊輸入框左側的 **技能** 按鈕（或輸入 \`/\`）快速套用，或讓 AI 依情境自動載入 \`SKILL.md\`
+3. **自訂 API Key**：點擊右上角 **設定** 填入 Google AI Studio Key，立即啟用真實串流對話。`
 }
 
 async function streamDemo({
@@ -326,12 +590,12 @@ async function streamDemo({
   messages,
   signal,
   onChunk,
+  agent,
 }: StreamOptions): Promise<void> {
   const lastUser = [...messages].reverse().find((m) => m.role === 'user')
   const model = getActiveModelId(settings)
-  const fullText = buildDemoReply(lastUser?.content ?? '', settings.activeProvider, model)
+  const fullText = buildDemoReply(lastUser?.content ?? '', settings.activeProvider, model, agent)
 
-  // Stream 2-5 characters per tick for smooth tactile pacing
   let index = 0
   while (index < fullText.length) {
     if (signal.aborted) return

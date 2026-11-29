@@ -2,6 +2,34 @@ export type ProviderId = 'gemini' | 'openai' | 'claude'
 
 export type ThemeMode = 'light' | 'dark' | 'system'
 
+export type MemoryCategory = 'preference' | 'profile' | 'project' | 'note'
+
+export interface MemoryItem {
+  id: string
+  content: string
+  category: MemoryCategory
+  source: 'agent' | 'user'
+  createdAt: number
+  updatedAt: number
+}
+
+export interface AgentSkill {
+  id: string
+  name: string
+  description: string
+  instructions: string
+  enabled: boolean
+  isBuiltIn?: boolean
+  updatedAt: number
+}
+
+export interface AgentActivity {
+  id: string
+  type: 'skill_loaded' | 'memory_saved' | 'memory_deleted'
+  label: string
+  detail?: string
+}
+
 export interface ModelOption {
   id: string
   label: string
@@ -35,6 +63,8 @@ export interface AppSettings {
   temperature: number
   theme: ThemeMode
   demoMode: boolean
+  autoMemory: boolean
+  enableSkills: boolean
 }
 
 export interface ChatMessage {
@@ -46,6 +76,7 @@ export interface ChatMessage {
   model?: string
   isDemo?: boolean
   isError?: boolean
+  activities?: AgentActivity[]
 }
 
 export interface Conversation {

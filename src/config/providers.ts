@@ -134,6 +134,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   temperature: 0.7,
   theme: 'system',
   demoMode: true,
+  autoMemory: true,
+  enableSkills: true,
 }
 
 export interface StarterPrompt {
