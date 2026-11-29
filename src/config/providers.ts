@@ -12,19 +12,34 @@ export const PROVIDERS: Record<ProviderId, ProviderMeta> = {
     supportsCustomBaseUrl: true,
     models: [
       {
-        id: 'gemini-2.5-flash',
-        label: 'Gemini 2.5 Flash',
-        tagline: '平衡速度與推理能力（推薦）',
+        id: 'gemini-3.5-flash-lite',
+        label: 'Gemini 3.5 Flash-Lite',
+        tagline: '推薦主力 · 15 RPM / 500 RPD，250K TPM 長對話不卡頓',
       },
       {
-        id: 'gemini-2.5-pro',
-        label: 'Gemini 2.5 Pro',
-        tagline: '深度分析、程式開發與複雜任務',
+        id: 'gemini-3.1-flash-lite',
+        label: 'Gemini 3.1 Flash-Lite',
+        tagline: '主力備援 · 15 RPM / 500 RPD，可與 3.5 交替使用',
       },
       {
-        id: 'gemini-2.0-flash',
-        label: 'Gemini 2.0 Flash',
-        tagline: '輕量高速、低延遲回應',
+        id: 'gemma-4-26b-a4b-it',
+        label: 'Gemma 4 26B (MoE)',
+        tagline: '超高頻極速短問答 · 30 RPM / 14.4K RPD（16K TPM）',
+      },
+      {
+        id: 'gemma-4-31b-it',
+        label: 'Gemma 4 31B',
+        tagline: '超高頻細緻問答 · 30 RPM / 14.4K RPD（16K TPM）',
+      },
+      {
+        id: 'gemini-3.8-flash',
+        label: 'Gemini 3.8 Flash',
+        tagline: '高階通用 · 免費約 20 RPD，建議難題再切換',
+      },
+      {
+        id: 'gemini-4-hydrogen',
+        label: 'Gemini 4 Hydrogen',
+        tagline: 'Gemini 4 免費入門 · 深度推理與複雜程式任務',
       },
     ],
   },
@@ -99,7 +114,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     gemini: {
       apiKey: '',
       baseUrl: PROVIDERS.gemini.defaultBaseUrl,
-      selectedModel: 'gemini-2.5-flash',
+      selectedModel: 'gemini-3.5-flash-lite',
       customModel: '',
     },
     openai: {

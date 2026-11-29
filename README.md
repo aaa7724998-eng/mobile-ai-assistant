@@ -2,10 +2,12 @@
 
 專為行動裝置打造的 **PWA（Progressive Web App）AI 聊天助手**，使用 React + Vite + Tailwind CSS 開發，支援手機瀏覽器即開即用、加入主畫面全螢幕體驗，以及 **BYOK（Bring Your Own Key）** 多模型即時串流對話。
 
+- **線上手機版網址（GitHub Pages）**：https://aaa7724998-eng.github.io/mobile-ai-assistant/
+
 ## 功能特色
 
 - **多 AI 模型自由切換**
-  - **Google Gemini**：`gemini-2.5-flash`、`gemini-2.5-pro`、`gemini-2.0-flash`
+  - **Google Gemini / Gemma 4**：預設 `gemini-3.5-flash-lite`（高配額最不易 429），並內建 `gemini-3.1-flash-lite`、`gemma-4-26b-a4b-it`、`gemma-4-31b-it`、`gemini-3.8-flash`、`gemini-4-hydrogen`
   - **OpenAI / 相容端點**：`gpt-4o`、`gpt-4o-mini`、`o3-mini`，並支援自訂 Base URL（可串接 OpenRouter、DeepSeek、Groq、Ollama 等 OpenAI 相容 API）
   - **Anthropic Claude**：`claude-sonnet-4-20250514`、`claude-3-7-sonnet-latest`、`claude-3-5-haiku-latest`
   - 皆支援**自訂模型 ID**、**即時 SSE 串流回覆**、**隨時中斷生成**與**一鍵測試連線**

@@ -77,7 +77,7 @@ async function parseHttpError(response: Response): Promise<string> {
     return `HTTP ${status}：API Key 無效或權限不足，請檢查設定。`
   }
   if (status === 429) {
-    return 'HTTP 429：請求過於頻繁或額度已達上限，請稍後再試。'
+    return 'HTTP 429：已達此模型速率或每日額度上限。建議點擊上方模型膠囊改切換至 Gemini 3.5/3.1 Flash-Lite 或 Gemma 4 繼續對話。'
   }
   return `HTTP ${status}：請求失敗（${response.statusText || '未知錯誤'}）`
 }
@@ -111,6 +111,7 @@ async function streamGemini({
 
   if (settings.systemPrompt.trim()) {
     body.systemInstruction = {
+      role: 'system',
       parts: [{ text: settings.systemPrompt.trim() }],
     }
   }

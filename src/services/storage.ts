@@ -1,4 +1,4 @@
-import { DEFAULT_SETTINGS } from '../config/providers'
+import { DEFAULT_SETTINGS, PROVIDERS } from '../config/providers'
 import type { AppSettings, Conversation, ProviderId } from '../types/chat'
 
 const SETTINGS_KEY = 'pocket_ai_settings_v1'
@@ -10,8 +10,14 @@ export function loadSettings(): AppSettings {
     if (!raw) return structuredClone(DEFAULT_SETTINGS)
     const parsed = JSON.parse(raw) as Partial<AppSettings>
 
+    const geminiMerged = { ...DEFAULT_SETTINGS.providers.gemini, ...parsed.providers?.gemini }
+    const validGeminiIds = new Set(PROVIDERS.gemini.models.map((m) => m.id))
+    if (!validGeminiIds.has(geminiMerged.selectedModel)) {
+      geminiMerged.selectedModel = DEFAULT_SETTINGS.providers.gemini.selectedModel
+    }
+
     const providers = {
-      gemini: { ...DEFAULT_SETTINGS.providers.gemini, ...parsed.providers?.gemini },
+      gemini: geminiMerged,
       openai: { ...DEFAULT_SETTINGS.providers.openai, ...parsed.providers?.openai },
       claude: { ...DEFAULT_SETTINGS.providers.claude, ...parsed.providers?.claude },
     }
